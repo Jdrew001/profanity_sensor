@@ -1,0 +1,235 @@
+# config.toml — censor_stream runtime configuration
+#
+# This file is optional. If present alongside main.py, its values override
+# the hardcoded defaults in censor_stream/config.py.
+# Values not listed here fall back to their defaults.
+
+# ── Audio ─────────────────────────────────────────────────────────────────
+sample_rate = 16000
+channels    = 1
+
+# ── Censor padding ─────────────────────────────────────────────────────────
+# Extra time (seconds) added before/after each detected word span.
+# Increase if the start of swear words is still audible.
+censor_pad_s = 0.05
+
+# ── Plain-text profanity list ──────────────────────────────────────────────
+# Only include words exactly as Whisper transcribes them.
+# Do NOT add obfuscated forms like "f**k" — Whisper never outputs those.
+# Add obfuscated/leetspeak variants to [[smart_patterns]] instead.
+#
+# Hindi notes:
+#   • Devanagari entries are matched when the speaker uses Hindi script.
+#   • Romanised (Latin) entries are matched when the speaker code-switches
+#     or Whisper auto-detects English output mode.
+#   • Both forms are included for each word so either transcription is caught.
+#   • Source: Kaggle "Top 150 Hindi Swear Words" dataset (shadow4ever, 2025)
+#     merged with common profanity corpora.
+profanity_list = [
+
+    # ════════════════════════════════════════════════════════════════════
+    # ENGLISH
+    # ════════════════════════════════════════════════════════════════════
+    "fuck", "fucking", "fucked", "fucker", "fucks",
+    "shit", "shitting", "shitty",
+    "bitch", "bitches",
+    "asshole", "assholes",
+    "bastard",
+    "dick",
+    "cunt",
+    "motherfucker", "motherfucking",
+    "slut",
+    "whore",
+
+    # ════════════════════════════════════════════════════════════════════
+    # HINDI — DEVANAGARI SCRIPT
+    # ════════════════════════════════════════════════════════════════════
+
+    # ── Animal-lineage insults ─────────────────────────────────────────
+    "कुत्ते की औलाद", "कुत्ते की ज़ात",
+    "सूअर की औलाद", "सूअर की ज़ात",
+    "गधे की औलाद", "गधे की ज़ात",
+    "बंदर की औलाद", "बंदर की ज़ात",
+    "भैंस की औलाद", "भैंस की ज़ात",
+    "उल्लू की औलाद", "उल्लू की ज़ात",
+    "लोमड़ी की औलाद", "लोमड़ी की ज़ात",
+    "भेड़ की औलाद", "भेड़ की ज़ात",
+    "बकरी की औलाद", "बकरी की ज़ात",
+    "बिल्ली की औलाद", "बिल्ली की ज़ात",
+    "मेंढक की औलाद", "मेंढक की ज़ात",
+
+    # ── Sexual / anatomical ────────────────────────────────────────────
+    "चूत", "चूत मार के", "चूतमार", "चूतिया", "चूतियापा",
+    "चुतिया",
+    "चोद", "चोदना", "चोदने", "चोदवा", "चोदाई", "चोदी", "चोदू", "चोदेला", "चोदो",
+    "चुद", "चुदना", "चुदने", "चुदवा", "चुदवाना", "चुदा", "चुदाई", "चुदी", "चुदो",
+    "चूचे", "चूचियां", "चुची",
+    "चिनाल", "छनाल",
+    "लंड", "लंड मार के", "लंडवा", "लवड़ा", "लोडा", "लोडे", "लौंडा", "लौड़ा",
+    "बंड", "बुर", "बूबले",
+    "भोसड़ी", "भोसड़ी वाला", "भोसड़ीके", "भोंसड़ी वाला", "भोसरी वाला",
+    "झाँट",
+    "मुठ मारना", "मुठी", "मुठल",
+
+    # ── Gand (गांड) compounds ──────────────────────────────────────────
+    "गांडू", "गांडी", "गंडू",
+    "गांड फटू", "गांड फटी", "गांड फटा", "गांड फटों",
+    "गांड मस्ती", "गांड मारना", "गांड माराना", "गांड मारी", "गांड मारी के", "गांड मारू",
+    "गांडफटू", "गांडफटी", "गांडफटा", "गांडफटों",
+    "गांडमरना", "गांडमराना", "गांडमरू", "गांडमस्ती", "गांडमारी",
+
+    # ── Bhadwa / pimp ─────────────────────────────────────────────────
+    "भड़वा", "भड़वे", "भड़वी", "भड़वों", "भड़वापंती",
+    "भंडवा", "भंडी",
+
+    # ── Randi / prostitute ─────────────────────────────────────────────
+    "रंडी", "रंडीबाज़ार", "रंढवा", "रांड", "रांडवा", "रांडिबाजार",
+
+    # ── Hijra / chakka ────────────────────────────────────────────────
+    "हिजड़ा", "हिजड़े", "हिजरा", "छक्का",
+
+    # ── Harami / illegitimate ─────────────────────────────────────────
+    "हरामी", "हरामज़ादा", "हरामज़ादी", "हरामजादा", "हरामिया", "हरामख़ोर",
+
+    # ── Kamina / scoundrel ────────────────────────────────────────────
+    "कमीना", "कमीनी",
+
+    # ── Misc vulgar ───────────────────────────────────────────────────
+    "घसटी", "घसति", "घसड़", "घस्सड़",
+    "टट्टी", "टट्टे", "टक्के",
+    "जिगोलो",
+    "बदीर", "बदीरचंद", "बकलैंड", "बकलंड", "बाबले",
+    "मारना", "मारनी", "मारने",
+
+    # ════════════════════════════════════════════════════════════════════
+    # HINDI — ROMANISED / LATIN TRANSLITERATIONS
+    # Whisper outputs these when it auto-detects English output mode or
+    # the speaker code-switches mid-sentence.
+    # ════════════════════════════════════════════════════════════════════
+
+    # ── Animal-lineage insults ─────────────────────────────────────────
+    "kutte ki aulad", "kutte ki zat",
+    "suar ki aulad", "suar ki zat",
+    "gadhe ki aulad", "gadhe ki zat",
+    "bandar ki aulad", "bandar ki zat",
+    "bhains ki aulad", "bhains ki zat",
+    "ullu ki aulad", "ullu ki zat",
+    "lomdi ki aulad", "lomdi ki zat",
+    "bhed ki aulad", "bhed ki zat",
+    "bakri ki aulad", "bakri ki zat",
+    "billi ki aulad", "billi ki zat",
+    "mendhak ki aulad", "mendhak ki zat",
+
+    # ── Sexual / anatomical ────────────────────────────────────────────
+    "chut", "chut marike", "chutmar",
+    "chutiya", "chutiye", "chutiyan", "chutiyapa",
+    "chod", "chodna", "chodne", "chodo", "chodi", "chodva", "chodai", "chodu", "chodela",
+    "chudna", "chudne", "chudo", "chudi", "chudva", "chudvana", "chuda", "chudai",
+    "chuchi", "chuuche", "chuchiyan",
+    "chinaal",
+    "land", "land marike", "lundwa",
+    "lavda", "lawda", "loda", "lode",
+    "bund", "bur",
+    "boobley", "buuble",
+    "bhosdi", "bhosdi wala", "bhosdike", "bhonsri wala", "bhosri wala",
+    "jhaant",
+    "muth marna", "muthi", "mutthal",
+
+    # ── Gand compounds ────────────────────────────────────────────────
+    "gaandu", "gandu", "gandi",
+    "gand phatu", "gand phati", "gand phata", "gand phaton",
+    "gand masti", "gaand masti",
+    "gand marna", "gand marana", "gand mari", "gand maru", "gand mari ke",
+    "gandphatu", "gandphati", "gandphata", "gandphaton",
+    "gandmarna", "gandmarana", "gandmari", "gandmaru",
+    "gaandmasti", "gandmasti",
+
+    # ── Bhadwa / pimp ─────────────────────────────────────────────────
+    "bhadwa", "bhadwe", "bhadwi", "bhadwon", "bhadwapanti",
+    "bhandwa", "bhandi",
+
+    # ── Randi / prostitute ─────────────────────────────────────────────
+    "randi", "raand", "rand", "randhwa", "randwa",
+    "randibazar", "randibazaar",
+
+    # ── Hijra / chakka ────────────────────────────────────────────────
+    "hijda", "hijra", "hijade", "chakka",
+
+    # ── Harami / illegitimate ─────────────────────────────────────────
+    "harami", "haramia", "haramzada", "haramzadi", "haramkhor", "haram zada",
+
+    # ── Kamina ────────────────────────────────────────────────────────
+    "kamina", "kamini",
+
+    # ── Misc vulgar ───────────────────────────────────────────────────
+    "ghasti", "ghassad",
+    "tatti", "tatte", "takke",
+    "jigolo",
+    "badir", "badirchand", "bakland", "baable",
+    "marana", "marani", "marane",
+
+    # ── Additional romanised forms (prior list) ────────────────────────
+    "madarchod", "madarachod", "maadarchod",
+    "behenchod", "behanchod",
+    "lauda",
+    "sala", "saala", "saale",
+    "bakwas",
+    "nikamma", "nikamme",
+    "ullu", "ullu ka pattha",
+    "gadha",
+    "luccha", "lucche",
+    "badmaash", "badmash",
+    "nalayak",
+]
+
+# ── Smart patterns (regex, for obfuscated / leetspeak variants) ────────────
+# Each entry must have 'pattern' and 'label'.
+# Patterns are matched with IGNORECASE + FULLMATCH against the token
+# with all non-alphanumeric characters removed.
+
+[[smart_patterns]]
+pattern = "f[\\W_]*u[\\W_]*c[\\W_]*k"
+label   = "fuck"
+
+[[smart_patterns]]
+pattern = "s[\\W_]*h[\\W_]*i[\\W_]*t"
+label   = "shit"
+
+[[smart_patterns]]
+pattern = "b[\\W_]*i[\\W_]*t[\\W_]*c[\\W_]*h"
+label   = "bitch"
+
+[[smart_patterns]]
+pattern = "a[\\W_]*s[\\W_]*s[\\W_]*h[\\W_]*o[\\W_]*l[\\W_]*e"
+label   = "asshole"
+
+# ── Hindi smart patterns ───────────────────────────────────────────────────
+# Catch spelling variants Whisper might produce for common Hindi swear words.
+
+[[smart_patterns]]
+pattern = "ch[ou]t[iy]+"
+label   = "chutiya"
+
+[[smart_patterns]]
+pattern = "bh[ao]d?[wv][aei]+"
+label   = "bhadwa"
+
+[[smart_patterns]]
+pattern = "har[ae]+mi"
+label   = "harami"
+
+[[smart_patterns]]
+pattern = "g[ae]+[an]+d[uoo]?"
+label   = "gaandu"
+
+[[smart_patterns]]
+pattern = "l[aou]+[wv]?d[aeo]?"
+label   = "lawda"
+
+[[smart_patterns]]
+pattern = "l[au]+nd"
+label   = "lund"
+
+[[smart_patterns]]
+pattern = "r[ae]+nd[iy]?"
+label   = "randi"

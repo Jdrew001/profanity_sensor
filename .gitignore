@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+.env
+venv/
+.venv/
+.ipynb_checkpoints/
+
+# faster-whisper models (can be large)
+*.bin
+*.pt
+models/

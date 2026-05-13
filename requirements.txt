@@ -1,0 +1,10 @@
+# Core audio + utils
+sounddevice==0.4.6
+numpy==1.26.4
+webrtcvad==2.0.10
+# ASR (choose one: faster-whisper is recommended)
+faster-whisper==1.0.3
+# optional: if you want word-level timestamps in CPU-only mode, use faster-whisper with CTranslate2 CPU
+# If faster-whisper gives trouble, you can swap to vosk (edit the code accordingly):
+# vosk==0.3.45
+# For Windows virtual audio cabling (manual setup): VB-CABLE (no pip install)

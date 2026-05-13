@@ -1,0 +1,24 @@
+[build-system]
+requires      = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+ 
+[project]
+name        = "censor-stream"
+version     = "0.2.0"
+description = "Real-time microphone profanity censor using faster-whisper"
+requires-python = ">=3.9"
+dependencies = [
+    "sounddevice>=0.4.6",
+    "numpy>=1.24",
+    "webrtcvad>=2.0.10",
+    "faster-whisper>=1.0.3",
+    # tomli only needed on Python < 3.11 (3.11+ has tomllib in stdlib)
+    "tomli>=2.0.1; python_version < '3.11'",
+]
+ 
+[project.scripts]
+censor-stream = "censor_stream.__main__:main"
+ 
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["censor_stream*"]
