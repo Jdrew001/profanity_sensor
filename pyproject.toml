@@ -14,6 +14,7 @@ dependencies = [
     "webrtcvad-wheels>=2.0.14.post1; python_version >= '3.10'",
     "webrtcvad>=2.0.10; python_version < '3.10'",
     "faster-whisper>=1.2.1,<2",
+    "imageio-ffmpeg>=0.6,<0.7",
     "pycaw>=20251023; sys_platform == 'win32'",
     "pocketsphinx==5.0.4; sys_platform == 'win32'",
     "av>=11; sys_platform == 'win32'",
@@ -24,6 +25,9 @@ dependencies = [
 [project.scripts]
 censor-stream = "censor_stream.__main__:main"
  
+[tool.setuptools.package-data]
+censor_stream = ["calibration.json"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["censor_stream*"]

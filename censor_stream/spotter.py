@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,19 +13,28 @@ from pocketsphinx import Decoder
 from .audio import merge_spans
 from .timeline import AnalysisWindow
 
-# Phone sequences are ARPABET. Long words can trigger once a distinctive prefix
-# arrives. The last column estimates how many phones may follow the trigger.
+# Confirming pronunciations in ARPABET and the estimated number of phones
+# that can follow a match (including common inflections).
 _KEYWORDS = {
     "fuck": (("F AH K", "F AA K"), 3),
     "shit": (("SH IH T",), 2),
-    "asshole": (("AE S HH",), 3),
-    "bastard": (("B AE S T",), 2),
+    "asshole": (("AE S HH OW L",), 3),
+    "bastard": (("B AE S T ER D",), 2),
     "bitch": (("B IH CH",), 2),
-    "dick": (("D IH K",), 0),
-    "cunt": (("K AH N T",), 0),
-    "motherfucker": (("M AH DH ER F",), 4),
+    "dick": (("D IH K", "D IH G"), 0),
+    "cunt": (("K AH N T", "K AH N"), 0),
+    "motherfucker": (("M AH DH ER F AH K",), 4),
     "slut": (("S L AH T",), 0),
     "whore": (("HH AO R",), 0),
+}
+
+# The prefix search can be withdrawn while frames are still in the delay buffer.
+# A later, independently scored pronunciation confirms the word or vetoes it.
+_PREFIXES = {
+    "fuck": ("F AH",), "shit": ("SH IH",), "asshole": ("AE S",),
+    "bastard": ("B AE S",), "bitch": ("B IH",), "dick": ("D IH",),
+    "cunt": ("K AH",), "motherfucker": ("M AH DH ER F",),
+    "slut": ("S L AH",), "whore": ("HH AO",),
 }
 
 # Competing pronunciations give short, easily confused words an acoustic veto.
@@ -33,6 +43,12 @@ _COMPETITORS = {
     "fuck": ("F AH N", "F IH K", "F OW K"),
     "dick": ("T IH K", "D AH K", "K IH CH", "D EY"),
     "bitch": ("B IY CH", "P IH CH"),
+    "cunt": ("K AE N", "K AH M", "K AW N T"),
+    "motherfucker": ("M AH DH ER", "M AH DH ER Z"),
+    "asshole": ("AE S P", "AE SH L"),
+    "bastard": ("B AE S G", "B AE S K"),
+    "whore": ("HH AO R S", "F AO R"),
+    "slut": ("S L AH G", "S L AH SH"),
 }
 
 
@@ -46,10 +62,16 @@ class StreamingSpotter:
         self.decoder = Decoder(lm=None, kws_delay=0, loglevel="ERROR")
         self.labels = {}
         self.competitors = {}
+        self.prefixes = {}
+        self.calibration = json.loads(Path(__file__).with_name("calibration.json").read_text())
         entries = []
         for word, (variants, tail) in _KEYWORDS.items():
             if word not in words:
                 continue
+            for i, phones in enumerate(_PREFIXES[word]):
+                label = f"prefix_{word}_{i}"
+                self.prefixes[label] = word
+                entries.append((label, phones))
             for i, phones in enumerate(variants):
                 label = f"target_{word}_{i}"
                 self.labels[label] = (word, len(phones.split()), tail)
@@ -88,6 +110,8 @@ class StreamingSpotter:
         self.pcm_count = 0
         self.history = bytearray()
         self.active = []
+        self.pending = {}
+        self.provisional = []
         self.last_word_end = {}
         self.energy = deque(maxlen=8)
 
@@ -103,36 +127,56 @@ class StreamingSpotter:
         self.history.extend(pcm)
         del self.history[:-32000]  # one second of 16 kHz int16 PCM
 
-    def _detected_spans(self):
+    def _detected_spans(self, now):
+        self.pending = {w: p for w, p in self.pending.items() if now < p[1]}
         if max(self.energy) < 0.008 or not self.decoder.hyp():
             return
         recent = [s for s in self.decoder.seg() or ()
                   if self.pcm_origin + (s.end_frame + 1) * 160 >= self.pcm_count - 2400]
         rivals = [(self.competitors[s.word.strip()], s) for s in recent
                   if s.word.strip() in self.competitors]
+
+        def at(frame):
+            return self.first_frame + (self.pcm_origin + frame * 160) * self.rate // 16000
+
+        for word, rival in rivals:
+            pending = self.pending.get(word)
+            if (pending and abs(at(rival.start_frame) - pending[0]) <= self.rate * 0.08
+                    and rival.prob >= pending[2] - 0.003):
+                del self.pending[word]
+
         for segment in recent:
             label = segment.word.strip()
             key = (label, segment.start_frame)
-            if key in self.seen or label not in self.labels:
+            if key in self.seen or (label not in self.labels and label not in self.prefixes):
+                continue
+            prefix = label in self.prefixes
+            word = self.prefixes[label] if prefix else self.labels[label][0]
+            threshold = self.calibration.get(word, {}).get("prefix" if prefix else "full", 0.0)
+            if segment.prob < threshold:
                 continue
             self.seen.add(key)
-            word, phones, remaining = self.labels[label]
-            if any(other == word and abs(s.start_frame - segment.start_frame) <= 5
+            if any(other == word and abs(s.start_frame - segment.start_frame) <= 8
+                   and s.end_frame >= segment.end_frame - 3
                    and s.prob >= segment.prob - 0.003 for other, s in rivals):
                 continue
-            start_pcm = self.pcm_origin + segment.start_frame * 160
-            end_pcm = self.pcm_origin + (segment.end_frame + 1) * 160
-            onset = self.first_frame + start_pcm * self.rate // 16000
-            offset = self.first_frame + end_pcm * self.rate // 16000
+            onset, offset = at(segment.start_frame), at(segment.end_frame + 1)
             if onset < self.last_word_end.get(word, -1):
                 continue
+            if prefix:
+                # A short lease bounds silence on an unconfirmed soundalike.
+                deadline = min(offset + self.rate // 5, now + self.rate // 8)
+                if deadline > now:
+                    self.pending[word] = (onset, deadline, segment.prob)
+                continue
+            self.pending.pop(word, None)
             self.last_word_end[word] = offset
             self.detections += 1
             if self.dry_run:
                 print(f"[CENSOR] {word} at {onset / self.rate:.2f}s", flush=True)
                 continue
-            phone_length = (offset - onset) / phones
-            tail = min(self.rate * 0.32, remaining * phone_length)
+            _, phones, remaining = self.labels[label]
+            tail = min(self.rate * 0.32, remaining * (offset - onset) / phones)
             yield max(self.first_frame, onset - self.pad), offset + round(tail) + self.pad
 
     def mute_spans(self, window: AnalysisWindow) -> list[tuple[int, int]]:
@@ -148,7 +192,11 @@ class StreamingSpotter:
         first = window.start
         end = window.commit_end
         spans = [(max(first, a), b) for a, b in self.active if b > first]
-        spans.extend(self._detected_spans())
+        spans.extend(self._detected_spans(end))
+        self.provisional = [] if self.dry_run else [
+            (max(self.first_frame, onset - self.pad), min(end, deadline))
+            for onset, deadline, _ in self.pending.values()
+        ]
 
         # Keep the predicted word tail active as new audio arrives.
         merged = merge_spans(spans)

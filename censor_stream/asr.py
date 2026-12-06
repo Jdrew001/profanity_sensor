@@ -4,10 +4,11 @@ import numpy as np
 import webrtcvad
 from faster_whisper import WhisperModel
 
+from .audio import normalise_token
+
 SAMPLE_RATE = 16000
 _FRAME_SAMPLES = 480
 _FRAME_BYTES = _FRAME_SAMPLES * 2
-_PUNCTUATION = str.maketrans("", "", ".,!?;:\"'")
 
 
 class ShortWindowWhisper(WhisperModel):
@@ -48,10 +49,6 @@ def check_for_speech(
         vad.is_speech(raw[i:i + _FRAME_BYTES], SAMPLE_RATE)
         for i in range(0, len(raw) - _FRAME_BYTES + 1, _FRAME_BYTES)
     )
-
-
-def normalise_token(raw_word: str) -> str:
-    return raw_word.strip().lower().translate(_PUNCTUATION)
 
 
 def transcribe_audio(model: WhisperModel, audio: np.ndarray, *, fast: bool = False) -> list:

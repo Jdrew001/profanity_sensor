@@ -11,7 +11,7 @@ from .utils import list_devices
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="censor-stream",
-        description="Censor live Windows playback or microphone speech with faster-whisper.",
+        description="Mute live audio. For local files use: censor-stream media FILE [--output PATH].",
     )
     parser.add_argument("--profile", choices=["standard", "windows-fast", "windows-live"],
                         help="Use windows-live for 70 ms buffering or windows-fast for Whisper.")
@@ -79,6 +79,10 @@ def _resolve_options(parser: argparse.ArgumentParser, args: argparse.Namespace) 
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["media"]:
+        from . import media
+        media.main(sys.argv[2:])
+        return
     parser = _build_parser()
     args = parser.parse_args()
     if args.print_devices:

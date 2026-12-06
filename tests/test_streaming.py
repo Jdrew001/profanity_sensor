@@ -86,6 +86,24 @@ class StreamingKeywordTests(unittest.TestCase):
         self.assertEqual(self.spotter.mute_spans(self.chunk(1600)), [])
         self.assertEqual(self.spotter.detections, 0)
 
+    def test_prefix_can_be_revoked_by_later_clean_word_or_confirmed(self):
+        prefix = SimpleNamespace(word="prefix_shit_0", start_frame=1, end_frame=7, prob=.92)
+        rival = SimpleNamespace(word="clean_shit_0", start_frame=1, end_frame=8, prob=.94)
+        for pos in range(0, 1600, 160):
+            self.spotter.mute_spans(self.chunk(pos))
+        self.decoder.seg.return_value = [prefix]
+        self.assertEqual(self.spotter.mute_spans(self.chunk(1600)), [])
+        self.assertTrue(self.spotter.provisional)
+        self.decoder.seg.return_value = [prefix, rival]
+        self.assertEqual(self.spotter.mute_spans(self.chunk(1760)), [])
+        self.assertFalse(self.spotter.provisional)
+        self.assertEqual(self.spotter.detections, 0)
+
+        self.decoder.seg.return_value = [self.keyword()]
+        self.assertTrue(self.spotter.mute_spans(self.chunk(1920)))
+        self.assertFalse(self.spotter.provisional)
+        self.assertEqual(self.spotter.detections, 1)
+
     def test_live_defaults_preserve_existing_whisper_choice(self):
         from censor_stream.__main__ import _build_parser, _resolve_options
 

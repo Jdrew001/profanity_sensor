@@ -27,9 +27,37 @@ After setup, double-click `Start Live Filter.cmd` to start listening.
 
 The filter prefers the Razer Raiju V3 Pro when available. Use `--print-devices` to find the Windows WASAPI ID for a different headset and pass it with `--output-id`. Press Ctrl+C to stop and restore the prior Windows playback defaults. After a forced termination, use Windows Sound settings to restore your headset manually.
 
-The live profile uses PocketSphinx's bundled US English acoustic model. It checks short words and distinctive beginnings of longer words against ten built-in keyword families. The detector checks competing pronunciations to avoid muting similar words such as “ship” and “sheet.” Disabling a family's base word in `profanity_list` disables its detector. The beginning of a word may already be audible when detection fires. [PocketSphinx](https://pocketsphinx.readthedocs.io/)
+The live profile uses PocketSphinx's US English acoustic model for ten keyword families. A per-word threshold decides when an early sound can start a temporary mute. A later pronunciation can confirm the word or release audio still in the buffer when a clean alternative wins. An unconfirmed prefix expires within 125 ms of its trigger. Families with weak training evidence use only the confirming detector. Disabling the base word in `profanity_list` disables both stages for that family. A listener can still hear the start of a word before it is identifiable. [PocketSphinx](https://pocketsphinx.readthedocs.io/)
 
 Use `--profile windows-fast` for the Whisper filter with a 900 ms buffer and the full configured word list. Its first run downloads `tiny.en`. Both Windows profiles accept `--source mic` and `--latency-ms`. Unchecked audio is briefly muted if analysis falls behind. The shutdown report includes capture-to-playback delay estimated from the device timestamps. Desktop routing and headset hardware can add latency beyond this estimate.
+
+## Prerecorded audio and video
+
+Double-click `Play Filtered Media.cmd` and choose a local movie or audio file. You can also drag a file onto the launcher. Press Play in the browser tab and keep the terminal open. The player analyzes five seconds at a time with up to two seconds of speech context on each side, then sends the filtered stereo audio and video to a player on this PC. It uses `base.en` by default, which downloads on first use. For English recordings, the player also checks recognized word boundaries against the waveform when the pronunciation dictionary covers the transcript. Local playback works independently of VB-CABLE. The streaming player supports linear playback and pause. A saved copy supports seeking in your usual media player.
+
+```powershell
+.\.venv\Scripts\python.exe main.py media "movie.mp4"
+.\.venv\Scripts\python.exe main.py media "movie.mp4" --output "movie.filtered.mkv" --play
+.\.venv\Scripts\python.exe main.py media "song.wav" --output "song.filtered.wav"
+```
+
+The saved copy uses the first audio track. A video export copies the first video stream and writes lossless FLAC audio in Matroska. An audio-only export writes PCM WAV. Choose a new destination for each export. Use a multilingual Whisper model such as `--model base` for non-English media. Third-party players, calls, and browser streams routed through the desktop mix use the live detector.
+
+## Calibrating the live detector
+
+Use separate recordings for fitting and evaluation. Each JSONL row names a file relative to the manifest and lists the start time, end time, and base keyword of each target, in seconds. Use an empty list for clean speech. Include similar-sounding words, multiple speakers, and background effects representative of the intended use.
+
+```json
+{"path":"dialogue.wav","targets":[[0.53,0.80,"shit"]]}
+{"path":"ship.wav","targets":[]}
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.calibrate train.jsonl --background game.wav --output censor_stream/calibration.json
+.\.venv\Scripts\python.exe -m tools.evaluate held-out.jsonl --detail
+```
+
+The shipped thresholds were fitted on 42 Microsoft David sentences and 12 US English human pronunciations, each used once clean and once mixed with game music or effects. The held-out set used 42 Microsoft Zira sentences and two additional human pronunciations. At 70 ms buffering, median word coverage across 32 held-out targets rose from 41% to 52%. Five of 12 clean phrases had a false mute longer than 10 ms, up from four, while total clean audio muted fell from 0.87 to 0.75 seconds. With a separate explosion effect mixed in, the false-mute count fell from four phrases to three. These small benchmarks measure the software playback clock. [Human pronunciations](https://commons.wikimedia.org/wiki/Category:English_pronunciation) · [Game audio used for calibration and evaluation](https://github.com/godotengine/godot-demo-projects/tree/281a99f02178db944bcddef39aa694e3bfbe354a/2d/platformer)
 
 ## Standard microphone quick start
 

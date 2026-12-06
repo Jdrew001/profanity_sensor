@@ -76,6 +76,21 @@ class DelayedAudioTests(unittest.TestCase):
         self.assertEqual(self.timeline.render(output, mute_unchecked=False), 4)
         np.testing.assert_array_equal(output, self.stereo(2))
 
+    def test_releasing_a_prefix_restores_only_unplayed_unconfirmed_audio(self):
+        self.timeline.capture(self.stereo(12))
+        first = self.timeline.newest_window()
+        self.timeline.complete(first, [(3, 4)], [(0, 6)])
+        output = np.empty((2, 2), dtype=np.float32)
+        self.assertEqual(self.timeline.render(output, mute_unchecked=False), 0)
+        np.testing.assert_array_equal(output, 0)
+        self.timeline.capture(self.stereo(2))
+        self.timeline.complete(self.timeline.newest_window(), [], [])
+        self.assertEqual(self.timeline.render(output, mute_unchecked=False), 2)
+        np.testing.assert_array_equal(output[:1], self.stereo(1))
+        np.testing.assert_array_equal(output[1], 0)
+        self.assertEqual(self.timeline.render(output, mute_unchecked=False), 4)
+        np.testing.assert_array_equal(output, self.stereo(2))
+
     def test_ring_wrap_preserves_absolute_positions(self):
         for _ in range(10):
             self.timeline.capture(self.stereo(2))

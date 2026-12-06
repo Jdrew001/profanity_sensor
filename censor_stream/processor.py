@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import logging
 import math
-import re
 import threading
 import time
 from collections import deque
@@ -58,7 +57,6 @@ class CensorLoop:
             return
         from . import asr
 
-        self._patterns = [re.compile(pattern, re.IGNORECASE) for pattern, _ in config.SMART_PATTERNS]
         factor = gcd(asr.SAMPLE_RATE, self.rate)
         self._asr_ratio = (asr.SAMPLE_RATE // factor, self.rate // factor)
         print(f"Loading {args.model} on {args.device}...", flush=True)
@@ -109,17 +107,14 @@ class CensorLoop:
         spans = []
         for segment in segments:
             for word in segment.words or []:
-                token = asr.normalise_token(word.word)
-                if token not in config.PROFANITY_LIST:
-                    stripped = re.sub(r"[^a-z0-9]", "", token)
-                    if not any(pattern.fullmatch(stripped) for pattern in self._patterns):
-                        continue
+                if not audio.matches_word(word.word):
+                    continue
                 start = max(0, math.floor((word.start - self.pad_s) * self.rate))
                 end = min(len(mono), math.ceil((word.end + self.pad_s) * self.rate))
                 if start >= end:
                     continue
                 if self.args.dry_run:
-                    print(f"[CENSOR] {token} at {(window.start + start) / self.rate:.2f}s", flush=True)
+                    print(f"[CENSOR] {asr.normalise_token(word.word)} at {(window.start + start) / self.rate:.2f}s", flush=True)
                 else:
                     spans.append((window.start + start, window.start + end))
 
@@ -144,7 +139,8 @@ class CensorLoop:
                 if self._asr_errors == 1:
                     log.exception("Speech recognition failed")
                 continue
-            self.timeline.complete(window, spans)
+            provisional = self._spotter.provisional if self.streaming else ()
+            self.timeline.complete(window, spans, provisional)
 
     def _open_streams(self, stack: ExitStack) -> list:
         options = dict(samplerate=self.rate, dtype="float32")

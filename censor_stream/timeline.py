@@ -32,6 +32,7 @@ class DelayedAudio:
         self._first = 0
         self._written = 0
         self._read: int | None = None
+        self._provisional: tuple[tuple[int, int], ...] = ()
         self._last_requested = 0
         self._last_checked = 0
         self.muted_frames = 0
@@ -54,6 +55,7 @@ class DelayedAudio:
                 self._epoch += 1
                 self._first = start
                 self._read = None
+                self._provisional = ()
                 self._last_requested = start
                 self._last_checked = start
             self._written += len(samples)
@@ -87,11 +89,13 @@ class DelayedAudio:
             commit_start = start if incremental else max(self._last_checked, start + left_context, self._first)
             return AnalysisWindow(self._epoch, start, commit_start, end, samples)
 
-    def complete(self, window: AnalysisWindow, mute_spans: list[tuple[int, int]]) -> None:
+    def complete(self, window: AnalysisWindow, mute_spans: list[tuple[int, int]],
+                 provisional=()) -> None:
         """Silence unread playback in absolute, end-exclusive frame ranges."""
         with self._lock:
             if window.epoch != self._epoch:
                 return
+            self._provisional = tuple(provisional)
             self._last_checked = max(self._last_checked, window.commit_end)
             unread = self._first if self._read is None else self._read
             first = max(self._first, self._written - self.capacity, unread)
@@ -132,4 +136,8 @@ class DelayedAudio:
                         self.muted_frames += len(checked) - np.count_nonzero(checked)
                     else:
                         target[:] = samples
+                for a, b in self._provisional:
+                    low, high = max(begin, a), min(end, b)
+                    if low < high:
+                        output[low - start:high - start] = 0
             return start
