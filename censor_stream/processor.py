@@ -94,7 +94,7 @@ class CensorLoop:
             device_delay = time_info.outputBufferDacTime - time_info.inputBufferAdcTime
             self._delay_ms.append((device_delay + (captured - played) / self.rate) * 1000)
 
-    def _patches(self, window: AnalysisWindow) -> list[tuple[int, np.ndarray]]:
+    def _mute_spans(self, window: AnalysisWindow) -> list[tuple[int, int]]:
         from . import asr
 
         mono = window.samples.mean(axis=1)
@@ -121,14 +121,9 @@ class CensorLoop:
                 if self.args.dry_run:
                     print(f"[CENSOR] {token} at {(window.start + start) / self.rate:.2f}s", flush=True)
                 else:
-                    spans.append((start, end))
+                    spans.append((window.start + start, window.start + end))
 
-        patches = []
-        for start, end in audio.merge_spans(spans):
-            beep = mono[start:end].copy()
-            audio.replace_with_beep(beep, 0, len(beep), sample_rate=self.rate)
-            patches.append((window.start + start, beep))
-        return patches
+        return audio.merge_spans(spans)
 
     def _worker(self) -> None:
         while not self._stop.is_set():
@@ -140,16 +135,16 @@ class CensorLoop:
             try:
                 if self.streaming:
                     started = time.perf_counter()
-                    patches = self._spotter.patches(window)
+                    spans = self._spotter.mute_spans(window)
                     self._analysis_ms.append((time.perf_counter() - started) * 1000)
                 else:
-                    patches = self._patches(window)
+                    spans = self._mute_spans(window)
             except Exception:
                 self._asr_errors += 1
                 if self._asr_errors == 1:
                     log.exception("Speech recognition failed")
                 continue
-            self.timeline.complete(window, patches)
+            self.timeline.complete(window, spans)
 
     def _open_streams(self, stack: ExitStack) -> list:
         options = dict(samplerate=self.rate, dtype="float32")

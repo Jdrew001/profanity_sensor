@@ -25,7 +25,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--latency-ms", type=int, help="Playback buffer in ms (live 70, fast 900, standard 600).")
     parser.add_argument("--chunk-ms", type=int, help="ASR hop (default: 200 on Windows, 500 otherwise).")
     parser.add_argument("--window-ms", type=int, help="ASR window (default: 1200 on Windows, 2000 otherwise).")
-    parser.add_argument("--pad-ms", type=float, help="Extra beep padding on each side of a detected word.")
+    parser.add_argument("--pad-ms", type=float, help="Extra mute padding on each side of a detected word.")
     parser.add_argument("--dry-run", action="store_true", help="Play delayed original audio and show profanity matches.")
     parser.add_argument("--no-vad", action="store_true", help="Analyze every window, including silence.")
     parser.add_argument("--log-level", default="WARNING", choices=["DEBUG", "INFO", "WARNING", "ERROR"])

@@ -1,5 +1,7 @@
 import sys
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -22,6 +24,29 @@ class IncrementalAudioTests(unittest.TestCase):
             self.assertIsNone(timeline.newest_window(incremental=True))
 
 
+class WhisperMuteTests(unittest.TestCase):
+    def test_word_timestamps_mute_only_the_matching_audio_and_dry_run_preserves_it(self):
+        from censor_stream.__main__ import _build_parser, _resolve_options
+        from censor_stream.processor import CensorLoop
+
+        parser = _build_parser()
+        options = ["--profile", "standard", "--no-vad", "--pad-ms", "0"]
+        args = _resolve_options(parser, parser.parse_args(options))
+        with patch("censor_stream.asr.load_model"), redirect_stdout(StringIO()):
+            loop = CensorLoop(args)
+        # Binary fractions give exact sample boundaries at the standard 16 kHz rate.
+        words = [SimpleNamespace(word=" ship", start=0, end=0.125),
+                 SimpleNamespace(word=" Shit!", start=0.125, end=0.25)]
+        samples = np.full((loop.rate // 2, 1), 0.375, dtype=np.float32)
+        window = AnalysisWindow(0, 64, 64, 64 + len(samples), samples)
+        with patch("censor_stream.asr.transcribe_audio", return_value=[SimpleNamespace(words=words)]):
+            self.assertEqual(loop._mute_spans(window), [(64 + loop.rate // 8, 64 + loop.rate // 4)])
+            loop.args.dry_run = True
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(loop._mute_spans(window), [])
+            self.assertIn("[CENSOR] shit", output.getvalue())
+
+
 @unittest.skipUnless(sys.platform == "win32", "Windows keyword profile")
 class StreamingKeywordTests(unittest.TestCase):
     def setUp(self):
@@ -39,26 +64,26 @@ class StreamingKeywordTests(unittest.TestCase):
     def keyword(self):
         return SimpleNamespace(word="target_shit_0", start_frame=1, end_frame=8, prob=.88)
 
-    def test_early_beep_extends_into_future_samples_and_resets_on_gap(self):
+    def test_early_mute_extends_into_future_samples_and_resets_on_gap(self):
         for pos in range(0, 1600, 160):
-            self.spotter.patches(self.chunk(pos))
+            self.spotter.mute_spans(self.chunk(pos))
         self.decoder.seg.return_value = [self.keyword()]
-        first = self.spotter.patches(self.chunk(1600))
+        first = self.spotter.mute_spans(self.chunk(1600))
         self.assertEqual(self.spotter.detections, 1)
         self.assertLess(first[0][0], 1600)
-        self.assertEqual(len(first[0][1]) + first[0][0], 1760)
+        self.assertEqual(first[0][1], 1760)
         self.decoder.seg.return_value = []
-        continued = self.spotter.patches(self.chunk(1760))
-        self.assertEqual(continued[0][0], 1760)
-        self.assertEqual(self.spotter.patches(self.chunk(3000)), [])
+        continued = self.spotter.mute_spans(self.chunk(1760))
+        self.assertEqual(continued, [(1760, 1920)])
+        self.assertEqual(self.spotter.mute_spans(self.chunk(3000)), [])
         self.assertEqual(self.decoder.start_utt.call_count, 2)
 
-    def test_better_confusable_suppresses_beep(self):
+    def test_better_confusable_suppresses_mute(self):
         for pos in range(0, 1600, 160):
-            self.spotter.patches(self.chunk(pos))
+            self.spotter.mute_spans(self.chunk(pos))
         rival = SimpleNamespace(word="clean_shit_0", start_frame=1, end_frame=8, prob=.91)
         self.decoder.seg.return_value = [self.keyword(), rival]
-        self.assertEqual(self.spotter.patches(self.chunk(1600)), [])
+        self.assertEqual(self.spotter.mute_spans(self.chunk(1600)), [])
         self.assertEqual(self.spotter.detections, 0)
 
     def test_live_defaults_preserve_existing_whisper_choice(self):

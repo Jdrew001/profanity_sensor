@@ -24,11 +24,11 @@ class DelayedAudioTests(unittest.TestCase):
         self.assertEqual(self.timeline.render(output, mute_unchecked=True), 0)
         np.testing.assert_array_equal(output, self.stereo(4))
 
-    def test_word_crossing_hops_can_be_patched_without_changing_asr_input(self):
+    def test_word_crossing_hops_mutes_both_channels_and_preserves_asr_input(self):
         self.timeline.capture(self.stereo(4))
         first = self.timeline.newest_window()
         self.assertEqual((first.start, first.commit_start, first.commit_end), (-4, 0, 2))
-        self.timeline.complete(first, [(1, np.array([-0.5, -0.5], dtype=np.float32))])
+        self.timeline.complete(first, [(1, 3)])
         self.timeline.capture(self.stereo(2))
         second = self.timeline.newest_window()
         self.assertEqual((second.commit_start, second.commit_end), (2, 4))
@@ -39,7 +39,7 @@ class DelayedAudioTests(unittest.TestCase):
         output = np.empty((4, 2), dtype=np.float32)
         self.timeline.render(output, mute_unchecked=True)
         np.testing.assert_array_equal(output[[0, 3]], self.stereo(2))
-        np.testing.assert_array_equal(output[1:3], -0.5)
+        np.testing.assert_array_equal(output[1:3], 0)
 
     def test_slow_analysis_mutes_only_unchecked_frames_and_recovers(self):
         timeline = DelayedAudio(channels=1, delay=6, window=8, hop=2, lookahead=2)
@@ -71,10 +71,10 @@ class DelayedAudioTests(unittest.TestCase):
         self.timeline.capture(self.stereo(4))
         old = self.timeline.newest_window()
         self.timeline.capture(self.stereo(10), discontinuity=True)
-        self.timeline.complete(old, [(4, np.ones(2, dtype=np.float32))])
+        self.timeline.complete(old, [(4, 6)])
         output = np.empty((2, 2), dtype=np.float32)
-        self.assertEqual(self.timeline.render(output, mute_unchecked=True), 4)
-        np.testing.assert_array_equal(output, 0)
+        self.assertEqual(self.timeline.render(output, mute_unchecked=False), 4)
+        np.testing.assert_array_equal(output, self.stereo(2))
 
     def test_ring_wrap_preserves_absolute_positions(self):
         for _ in range(10):
@@ -88,12 +88,15 @@ class DelayedAudioTests(unittest.TestCase):
         window = self.timeline.newest_window()
         self.assertEqual((window.start, window.commit_end), (14, 20))
         np.testing.assert_array_equal(window.samples, self.stereo(8))
-        self.timeline.complete(window, [(14, np.ones(3, dtype=np.float32))])
+        self.timeline.complete(window, [(14, 17)])
         output = np.empty((2, 2), dtype=np.float32)
         self.assertEqual(self.timeline.render(output, mute_unchecked=True), 12)
         np.testing.assert_array_equal(output, self.stereo(2))
         self.assertEqual(self.timeline.render(output, mute_unchecked=True), 14)
-        np.testing.assert_array_equal(output, 1)
+        np.testing.assert_array_equal(output, 0)
+        self.assertEqual(self.timeline.render(output, mute_unchecked=True), 16)
+        np.testing.assert_array_equal(output[0], 0)
+        np.testing.assert_array_equal(output[1:], self.stereo(1))
 
 
 if __name__ == "__main__":

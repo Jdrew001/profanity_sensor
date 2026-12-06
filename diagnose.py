@@ -269,7 +269,7 @@ elif not matched_any:
 else:
     ok("All pipeline stages passed — censoring should be working")
     print()
-    print("  If beeps are still missing in real use, the most likely cause is")
+    print("  If detected words are still audible, a likely cause is")
     print("  buffer timing. Try increasing latency:")
     print()
     print("    python main.py --model tiny --log-level INFO --latency-ms 2500 --window-ms 3000")

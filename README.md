@@ -1,6 +1,6 @@
-# Real-Time Voice Profanity Beeper
+# Real-Time Profanity Filter
 
-This project bleeps detected profanity in Windows desktop audio or a microphone. The `windows-live` profile listens for spoken English keywords on the CPU every 10 ms and buffers 70 ms of audio. The Whisper profiles transcribe longer windows.
+This project mutes detected profanity in Windows desktop audio or a microphone. The `windows-live` profile listens for spoken English keywords on the CPU every 10 ms and buffers 70 ms of audio. The Whisper profiles transcribe longer windows.
 
 The code lives in the `censor_stream` package, with `main.py` as the command-line entry point.
 
@@ -27,7 +27,7 @@ After setup, double-click `Start Live Filter.cmd` to start listening.
 
 The filter prefers the Razer Raiju V3 Pro when available. Use `--print-devices` to find the Windows WASAPI ID for a different headset and pass it with `--output-id`. Press Ctrl+C to stop and restore the prior Windows playback defaults. After a forced termination, use Windows Sound settings to restore your headset manually.
 
-The live profile uses PocketSphinx's bundled US English acoustic model. It checks short words and distinctive beginnings of longer words against ten built-in keyword families. A competing pronunciation can suppress a beep on soundalikes such as “ship” and “sheet.” Disabling a family's base word in `profanity_list` disables its detector. The beginning of a word may already be audible when detection fires. [PocketSphinx](https://pocketsphinx.readthedocs.io/)
+The live profile uses PocketSphinx's bundled US English acoustic model. It checks short words and distinctive beginnings of longer words against ten built-in keyword families. The detector checks competing pronunciations to avoid muting similar words such as “ship” and “sheet.” Disabling a family's base word in `profanity_list` disables its detector. The beginning of a word may already be audible when detection fires. [PocketSphinx](https://pocketsphinx.readthedocs.io/)
 
 Use `--profile windows-fast` for the Whisper filter with a 900 ms buffer and the full configured word list. Its first run downloads `tiny.en`. Both Windows profiles accept `--source mic` and `--latency-ms`. Unchecked audio is briefly muted if analysis falls behind. The shutdown report includes capture-to-playback delay estimated from the device timestamps. Desktop routing and headset hardware can add latency beyond this estimate.
 
@@ -91,8 +91,8 @@ Each step reports what worked (✓), what didn't (✗), and what to try next. Th
 - `--latency-ms`: Playback delay in milliseconds. Higher values give the model more time to detect profanity.
 - `--chunk-ms`: Minimum time between ASR passes.
 - `--window-ms`: Length of the audio window sent to ASR.
-- `--pad-ms`: Extra padding around detected words before beeping.
-- `--dry-run`: Print detections without applying the beep replacement.
+- `--pad-ms`: Extend the mute on either side of each detected word.
+- `--dry-run`: Log detections and play the original audio.
 - `--no-vad`: Disable voice activity detection and always run ASR.
 - `--log-level`: Set logging verbosity.
 
@@ -102,7 +102,7 @@ Each step reports what worked (✓), what didn't (✗), and what to try next. Th
 - Resample to 16 kHz mono for analysis and preserve stereo in the Windows playback path.
 - Analyze overlapping audio windows in the background and map word timestamps to captured frames.
 - Match detected words against the profanity rules in `censor_stream/config.py`.
-- Replace the matched span in the delayed buffer with a 1 kHz beep.
+- Set every playback channel to silence during the matched frames still in the buffer. This also silences music and effects mixed into those frames.
 
 ## Tuning
 
@@ -117,7 +117,7 @@ The `config.toml` file (optional) lets you override defaults without editing cod
 
 - `sample_rate` — Standard microphone profile sample rate (default: 16000 Hz).
 - `channels` — Standard microphone profile channel count (default: 1).
-- `censor_pad_s` — Extra padding (seconds) around each detected word before beeping (default: 0.05).
+- `censor_pad_s` — Extra silence (seconds) on each side of a detected word (default: 0.05).
 - `profanity_list` — TOML array of words to censor. Only include words exactly as Whisper transcribes them.
 - `smart_patterns` — Regex patterns to catch obfuscated or leetspeak variants.
 

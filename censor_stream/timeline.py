@@ -87,19 +87,20 @@ class DelayedAudio:
             commit_start = start if incremental else max(self._last_checked, start + left_context, self._first)
             return AnalysisWindow(self._epoch, start, commit_start, end, samples)
 
-    def complete(self, window: AnalysisWindow, patches: list[tuple[int, np.ndarray]]) -> None:
+    def complete(self, window: AnalysisWindow, mute_spans: list[tuple[int, int]]) -> None:
+        """Silence unread playback in absolute, end-exclusive frame ranges."""
         with self._lock:
             if window.epoch != self._epoch:
                 return
             self._last_checked = max(self._last_checked, window.commit_end)
             unread = self._first if self._read is None else self._read
             first = max(self._first, self._written - self.capacity, unread)
-            for start, beep in patches:
+            for start, stop in mute_spans:
                 begin = max(first, start)
-                end = min(start + len(beep), self._written)
+                end = min(stop, self._written)
                 if begin < end:
-                    for ring, data in self._regions(begin, end - begin):
-                        self._playback[ring] = beep[begin - start + data.start:begin - start + data.stop, None]
+                    for ring, _ in self._regions(begin, end - begin):
+                        self._playback[ring] = 0
 
             begin = max(first, window.commit_start)
             if begin < window.commit_end:

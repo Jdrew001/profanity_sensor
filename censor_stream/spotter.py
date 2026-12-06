@@ -135,7 +135,7 @@ class StreamingSpotter:
             tail = min(self.rate * 0.32, remaining * phone_length)
             yield max(self.first_frame, onset - self.pad), offset + round(tail) + self.pad
 
-    def patches(self, window: AnalysisWindow) -> list[tuple[int, np.ndarray]]:
+    def mute_spans(self, window: AnalysisWindow) -> list[tuple[int, int]]:
         if window.epoch != self.epoch or window.start != self.next_frame:
             self._reset(window)
         mono = window.samples.mean(axis=1)
@@ -150,16 +150,8 @@ class StreamingSpotter:
         spans = [(max(first, a), b) for a, b in self.active if b > first]
         spans.extend(self._detected_spans())
 
-        # Merge overlaps before generating the tone so later chunks preserve phase.
+        # Keep the predicted word tail active as new audio arrives.
         merged = merge_spans(spans)
         self.active = [(a, b) for a, b in merged if b > end]
         self.next_frame = end
-        patches = []
-        for a, b in merged:
-            stop = min(b, end)
-            if stop > a:
-                frames = np.arange(a, stop)
-                fade = np.minimum(1.0, (b - frames) / max(1, 0.003 * self.rate))
-                tone = 0.12 * fade * np.sin(2 * np.pi * 1000 * (frames % self.rate) / self.rate)
-                patches.append((a, tone.astype(np.float32)))
-        return patches
+        return [(a, min(b, end)) for a, b in merged if a < end]
