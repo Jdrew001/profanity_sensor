@@ -93,3 +93,13 @@ def replace_with_beep(
     beep_scaled = beep * target_gain
 
     audio[start_idx:end_idx] = np.clip(beep_scaled, -0.99, 0.99)
+
+
+def merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return merged

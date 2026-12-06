@@ -64,7 +64,7 @@ class DelayedAudio:
                 self._checked[ring] = False
             return start
 
-    def newest_window(self) -> AnalysisWindow | None:
+    def newest_window(self, *, incremental: bool = False) -> AnalysisWindow | None:
         with self._lock:
             captured = self._written - self._first
             end = self._first + ((captured - self.lookahead) // self.hop) * self.hop
@@ -72,16 +72,19 @@ class DelayedAudio:
                 return None
 
             self.skipped_hops += (end - self._last_requested) // self.hop - 1
+            previous = self._last_requested
             self._last_requested = end
             window_end = end + self.lookahead
             start = window_end - self.window
+            if incremental:
+                start = max(previous, start)
             first = max(start, self._first, self._written - self.capacity)
-            samples = np.zeros((self.window, self._original.shape[1]), dtype=np.float32)
+            samples = np.zeros((window_end - start, self._original.shape[1]), dtype=np.float32)
             for ring, data in self._regions(first, window_end - first):
                 samples[first - start + data.start:first - start + data.stop] = self._original[ring]
             # An overlapping window can cover earlier missed hops that still have context.
             left_context = min(self.hop, self.window - self.lookahead - self.hop)
-            commit_start = max(self._last_checked, start + left_context, self._first)
+            commit_start = start if incremental else max(self._last_checked, start + left_context, self._first)
             return AnalysisWindow(self._epoch, start, commit_start, end, samples)
 
     def complete(self, window: AnalysisWindow, patches: list[tuple[int, np.ndarray]]) -> None:

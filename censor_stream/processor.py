@@ -14,27 +14,18 @@ import numpy as np
 import sounddevice as sd
 from scipy.signal import resample_poly
 
-from . import asr, audio, config
+from . import audio, config
 from .timeline import AnalysisWindow, DelayedAudio
 from .utils import AudioRoute
 
 log = logging.getLogger(__name__)
 
 
-def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    merged: list[tuple[int, int]] = []
-    for start, end in sorted(spans):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
-        else:
-            merged.append((start, end))
-    return merged
-
-
 class CensorLoop:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
-        self.fast = args.profile == "windows-fast"
+        self.fast = args.profile in ("windows-fast", "windows-live")
+        self.streaming = args.profile == "windows-live"
         if self.fast:
             self.route = AudioRoute.windows(args.source, args.input_id, args.output_id)
         else:
@@ -57,11 +48,19 @@ class CensorLoop:
         self._asr_errors = 0
         self._delay_ms: deque[float] = deque(maxlen=8192)
         self._analysis_ms: deque[float] = deque(maxlen=8192)
+        print(self.route.describe(), flush=True)
+        if self.streaming:
+            from .spotter import StreamingSpotter
+
+            self._spotter = StreamingSpotter(
+                self.rate, config.PROFANITY_LIST, self.pad_s * 1000, args.dry_run,
+            )
+            return
+        from . import asr
+
         self._patterns = [re.compile(pattern, re.IGNORECASE) for pattern, _ in config.SMART_PATTERNS]
         factor = gcd(asr.SAMPLE_RATE, self.rate)
         self._asr_ratio = (asr.SAMPLE_RATE // factor, self.rate // factor)
-
-        print(self.route.describe(), flush=True)
         print(f"Loading {args.model} on {args.device}...", flush=True)
         self._model = asr.load_model(
             args.model, args.device, cpu_threads=4 if self.fast else 0,
@@ -96,14 +95,16 @@ class CensorLoop:
             self._delay_ms.append((device_delay + (captured - played) / self.rate) * 1000)
 
     def _patches(self, window: AnalysisWindow) -> list[tuple[int, np.ndarray]]:
+        from . import asr
+
         mono = window.samples.mean(axis=1)
         analysis_audio = resample_poly(mono, *self._asr_ratio)
         if self._vad is not None and not asr.check_for_speech(self._vad, analysis_audio):
             return []
 
-        started = time.monotonic()
+        started = time.perf_counter()
         segments = asr.transcribe_audio(self._model, analysis_audio, fast=self.fast)
-        self._analysis_ms.append((time.monotonic() - started) * 1000)
+        self._analysis_ms.append((time.perf_counter() - started) * 1000)
 
         spans = []
         for segment in segments:
@@ -123,7 +124,7 @@ class CensorLoop:
                     spans.append((start, end))
 
         patches = []
-        for start, end in _merge_spans(spans):
+        for start, end in audio.merge_spans(spans):
             beep = mono[start:end].copy()
             audio.replace_with_beep(beep, 0, len(beep), sample_rate=self.rate)
             patches.append((window.start + start, beep))
@@ -133,11 +134,16 @@ class CensorLoop:
         while not self._stop.is_set():
             self._wake.wait(0.1)
             self._wake.clear()
-            window = self.timeline.newest_window()
+            window = self.timeline.newest_window(incremental=self.streaming)
             if window is None:
                 continue
             try:
-                patches = self._patches(window)
+                if self.streaming:
+                    started = time.perf_counter()
+                    patches = self._spotter.patches(window)
+                    self._analysis_ms.append((time.perf_counter() - started) * 1000)
+                else:
+                    patches = self._patches(window)
             except Exception:
                 self._asr_errors += 1
                 if self._asr_errors == 1:
@@ -207,4 +213,6 @@ class CensorLoop:
         if self._delay_ms:
             print(f"Capture-to-playback delay p95: {np.percentile(self._delay_ms, 95):.0f} ms.")
         if self._analysis_ms:
-            print(f"Speech recognition p95: {np.percentile(self._analysis_ms, 95):.0f} ms.")
+            print(f"Analysis p95: {np.percentile(self._analysis_ms, 95):.2f} ms.")
+        if self.streaming:
+            print(f"Keyword detections: {self._spotter.detections}.")

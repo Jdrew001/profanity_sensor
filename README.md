@@ -1,6 +1,6 @@
 # Real-Time Voice Profanity Beeper
 
-This project delays live audio, transcribes short windows locally with **faster-whisper**, and replaces detected profanity with a beep before playback. It can filter the Windows desktop playback mix or a microphone.
+This project bleeps detected profanity in Windows desktop audio or a microphone. The `windows-live` profile listens for spoken English keywords on the CPU every 10 ms and buffers 70 ms of audio. The Whisper profiles transcribe longer windows.
 
 The code lives in the `censor_stream` package, with `main.py` as the command-line entry point.
 
@@ -18,14 +18,18 @@ Run these commands from the repository in PowerShell.
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py --profile windows-fast
+.\.venv\Scripts\python.exe main.py --profile windows-live
 ```
 
 The Windows profile sends the default Windows playback mix through VB-CABLE and plays the filtered stereo audio on the headset. Apps set to **Default** follow the route. If an app uses a fixed playback device, select **Default** or **CABLE Input** in that app. Leave VB-CABLE's **Listen to this device** setting off to avoid a second copy of the audio.
 
+After setup, double-click `Start Live Filter.cmd` to start listening.
+
 The filter prefers the Razer Raiju V3 Pro when available. Use `--print-devices` to find the Windows WASAPI ID for a different headset and pass it with `--output-id`. Press Ctrl+C to stop and restore the prior Windows playback defaults. After a forced termination, use Windows Sound settings to restore your headset manually.
 
-The first run downloads `tiny.en`. Recognition runs locally on the CPU. Use `--latency-ms` to adjust the playback buffer and review muted audio, skipped windows, and measured delay when the filter stops. Audio that reaches playback before its analysis finishes is briefly muted. To filter a physical microphone instead, add `--source mic` to the Windows command.
+The live profile uses PocketSphinx's bundled US English acoustic model. It checks short words and distinctive beginnings of longer words against ten built-in keyword families. A competing pronunciation can suppress a beep on soundalikes such as “ship” and “sheet.” Disabling a family's base word in `profanity_list` disables its detector. The beginning of a word may already be audible when detection fires. [PocketSphinx](https://pocketsphinx.readthedocs.io/)
+
+Use `--profile windows-fast` for the Whisper filter with a 900 ms buffer and the full configured word list. Its first run downloads `tiny.en`. Both Windows profiles accept `--source mic` and `--latency-ms`. Unchecked audio is briefly muted if analysis falls behind. The shutdown report includes capture-to-playback delay estimated from the device timestamps. Desktop routing and headset hardware can add latency beyond this estimate.
 
 ## Standard microphone quick start
 

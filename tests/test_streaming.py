@@ -1,0 +1,75 @@
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from censor_stream.timeline import AnalysisWindow, DelayedAudio
+
+
+class IncrementalAudioTests(unittest.TestCase):
+    def test_contiguous_catchup_and_gap_at_capacity(self):
+        timeline = DelayedAudio(2, delay=6, window=8, hop=2, lookahead=0)
+        audio = np.arange(60, dtype=np.float32).reshape(30, 2)
+        for start, end in [(0, 2), (2, 8), (8, 30)]:
+            timeline.capture(audio[start:end])
+            window = timeline.newest_window(incremental=True)
+            expected = max(start, end - 8)
+            self.assertEqual((window.start, window.commit_start, window.commit_end),
+                             (expected, expected, end))
+            np.testing.assert_array_equal(window.samples, audio[expected:end])
+            self.assertIsNone(timeline.newest_window(incremental=True))
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows keyword profile")
+class StreamingKeywordTests(unittest.TestCase):
+    def setUp(self):
+        from censor_stream.spotter import StreamingSpotter
+
+        self.decoder = Mock()
+        self.decoder.seg.return_value = []
+        with patch("censor_stream.spotter.Decoder", return_value=self.decoder):
+            self.spotter = StreamingSpotter(16000, {"shit"}, 50)
+
+    def chunk(self, start, epoch=0):
+        return AnalysisWindow(epoch, start, start, start + 160,
+                              np.full((160, 2), 0.2, dtype=np.float32))
+
+    def keyword(self):
+        return SimpleNamespace(word="target_shit_0", start_frame=1, end_frame=8, prob=.88)
+
+    def test_early_beep_extends_into_future_samples_and_resets_on_gap(self):
+        for pos in range(0, 1600, 160):
+            self.spotter.patches(self.chunk(pos))
+        self.decoder.seg.return_value = [self.keyword()]
+        first = self.spotter.patches(self.chunk(1600))
+        self.assertEqual(self.spotter.detections, 1)
+        self.assertLess(first[0][0], 1600)
+        self.assertEqual(len(first[0][1]) + first[0][0], 1760)
+        self.decoder.seg.return_value = []
+        continued = self.spotter.patches(self.chunk(1760))
+        self.assertEqual(continued[0][0], 1760)
+        self.assertEqual(self.spotter.patches(self.chunk(3000)), [])
+        self.assertEqual(self.decoder.start_utt.call_count, 2)
+
+    def test_better_confusable_suppresses_beep(self):
+        for pos in range(0, 1600, 160):
+            self.spotter.patches(self.chunk(pos))
+        rival = SimpleNamespace(word="clean_shit_0", start_frame=1, end_frame=8, prob=.91)
+        self.decoder.seg.return_value = [self.keyword(), rival]
+        self.assertEqual(self.spotter.patches(self.chunk(1600)), [])
+        self.assertEqual(self.spotter.detections, 0)
+
+    def test_live_defaults_preserve_existing_whisper_choice(self):
+        from censor_stream.__main__ import _build_parser, _resolve_options
+
+        parser = _build_parser()
+        def options(argv):
+            return _resolve_options(parser, parser.parse_args(argv))
+        desktop = options(["--source", "system"])
+        self.assertEqual((desktop.profile, desktop.latency_ms, desktop.chunk_ms),
+                         ("windows-live", 70, 10))
+        self.assertEqual(options(["--profile", "windows-fast"]).latency_ms, 900)
+        self.assertEqual(options(["--source", "system", "--model", "base.en"]).profile,
+                         "windows-fast")
