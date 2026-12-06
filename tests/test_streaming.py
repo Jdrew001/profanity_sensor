@@ -116,3 +116,84 @@ class StreamingKeywordTests(unittest.TestCase):
         self.assertEqual(options(["--profile", "windows-fast"]).latency_ms, 900)
         self.assertEqual(options(["--source", "system", "--model", "base.en"]).profile,
                          "windows-fast")
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows keyword profile")
+class ContextualFTests(unittest.TestCase):
+    cue = SimpleNamespace(word="cue_holy", start_frame=2, end_frame=18, prob=.92)
+    initial = SimpleNamespace(word="initial_f", start_frame=20, end_frame=24, prob=.865)
+
+    def setUp(self):
+        from censor_stream.spotter import StreamingSpotter
+        self.decoder = Mock()
+        with patch("censor_stream.spotter.Decoder", return_value=self.decoder):
+            self.spotter = StreamingSpotter(16000, {"fuck"}, 50)
+        self.frame = 0
+
+    def feed(self, until, *segments, hiss=True, epoch=0):
+        self.decoder.seg.return_value = segments
+        # A 4 kHz tone exercises the high-frequency gate. DC exercises rejection.
+        samples = np.full((160, 1), .2, dtype=np.float32)
+        if hiss:
+            samples[::4] = -.2
+            samples[1::2] = 0
+        while self.frame < until:
+            start = self.frame * 160
+            result = self.spotter.mute_spans(AnalysisWindow(epoch, start, start, start + 160, samples))
+            self.frame += 1
+        return result
+
+    def test_confirm_keeps_the_early_onset_when_acoustic_match_begins_later(self):
+        self.feed(20, self.cue)
+        self.assertFalse(self.spotter.provisional)
+        self.feed(29, self.initial)
+        self.assertFalse(self.spotter.provisional)
+        self.feed(31, self.initial)
+        self.assertEqual(self.spotter.provisional, [(2400, 4960)])
+        self.feed(56)
+        target = SimpleNamespace(word="target_fuck_0", start_frame=40, end_frame=52, prob=.858)
+        self.assertEqual(self.feed(57, target), [(2400, 9120)])
+        self.assertFalse(self.spotter.provisional)
+        self.assertEqual(self.spotter.detections, 1)
+
+    def test_clean_continuation_revokes_hold_and_same_cue_cannot_rearm(self):
+        self.feed(20, self.cue)
+        self.feed(31, self.initial)
+        rival = SimpleNamespace(word="clean_fuck_0", start_frame=21, end_frame=29, prob=.89)
+        self.feed(32, self.initial, rival)
+        self.feed(33, self.initial)
+        self.assertFalse(self.spotter.provisional)
+        self.assertEqual(self.spotter.detections, 0)
+
+    def test_vowel_at_recheck_releases_tentative_mute(self):
+        self.feed(20, self.cue)
+        self.feed(30, self.initial)
+        self.assertTrue(self.spotter.provisional)
+        self.feed(35, hiss=False)
+        self.assertFalse(self.spotter.provisional)
+
+    def test_requires_recent_cue_and_unvoiced_audio(self):
+        self.feed(31, self.initial)
+        self.assertFalse(self.spotter.provisional)
+        late = SimpleNamespace(word="initial_f", start_frame=47, end_frame=51, prob=.89)
+        self.feed(32, self.cue)
+        self.feed(57, late)
+        self.assertFalse(self.spotter.provisional)
+        self.feed(77, self.cue, epoch=1)
+        self.feed(89, self.initial, hiss=False, epoch=1)
+        self.assertFalse(self.spotter.provisional)
+
+    def test_epoch_change_dry_run_and_expiry(self):
+        self.spotter.dry_run = True
+        self.feed(20, self.cue)
+        self.feed(31, self.initial)
+        self.assertFalse(self.spotter.provisional)
+        self.spotter.dry_run = False
+        self.feed(32, epoch=1)
+        self.feed(62, self.initial, epoch=1)
+        self.assertFalse(self.spotter.provisional)
+        self.feed(82, self.cue, epoch=2)
+        self.feed(93, self.initial, epoch=2)
+        self.assertTrue(self.spotter.provisional)
+        self.feed(153, epoch=2)
+        self.assertFalse(self.spotter.provisional)

@@ -51,6 +51,14 @@ _COMPETITORS = {
     "slut": ("S L AH G", "S L AH SH"),
 }
 
+# An isolated /f/ is too common to mute. Arm it briefly after a recognized
+# phrase ending, and release buffered samples if a clean continuation wins.
+_F_CUES = {"cue_holy": "HH OW L IY", "cue_what_the": "W AH T DH AH",
+           "cue_what_the_reduced": "W AH DH AH"}
+_F_ALTERNATIVES = ("F AE", "F AY", "F EH", "F Y UW", "F IH", "F AO", "F OW",
+                   "F IY", "F UW", "F AA DH", "F AH S", "F AA K S")
+_F_WINDOW = np.hanning(480)  # 30 ms at the decoder's 16 kHz sample rate
+
 
 class StreamingSpotter:
     """Feed contiguous PCM to the acoustic model and patch only unplayed samples."""
@@ -79,6 +87,15 @@ class StreamingSpotter:
             for i, phones in enumerate(_COMPETITORS.get(word, ())):
                 label = f"clean_{word}_{i}"
                 self.competitors[label] = word
+                entries.append((label, phones))
+        self.context_enabled = "fuck" in words
+        self.f_alternatives = set()
+        if self.context_enabled:
+            entries.extend(_F_CUES.items())
+            entries.append(("initial_f", "F"))
+            for i, phones in enumerate(_F_ALTERNATIVES):
+                label = f"f_alternative_{i}"
+                self.f_alternatives.add(label)
                 entries.append((label, phones))
         if not entries:
             raise ValueError("The English keyword profile needs an enabled keyword in config.toml.")
@@ -113,6 +130,10 @@ class StreamingSpotter:
         self.pending = {}
         self.provisional = []
         self.last_word_end = {}
+        self.cue_end = -1
+        self.last_cued_f = -1
+        self.context_hold = None
+        self.f_recheck = None
         self.energy = deque(maxlen=8)
 
     def _consume(self, pcm: bytes):
@@ -127,17 +148,71 @@ class StreamingSpotter:
         self.history.extend(pcm)
         del self.history[:-32000]  # one second of 16 kHz int16 PCM
 
+    def _frication_at(self, pcm_end):
+        # A vowel concentrates power in lower frequencies. Only sustain an
+        # early mute when the recent sound still resembles unvoiced friction.
+        stop = pcm_end - (self.pcm_count - len(self.history) // 2)
+        if stop < len(_F_WINDOW) or stop * 2 > len(self.history):
+            return False
+        samples = np.frombuffer(self.history, dtype=np.int16, count=len(_F_WINDOW),
+                                offset=(stop - len(_F_WINDOW)) * 2)
+        if np.max(np.abs(samples.astype(np.int32))) < 65:
+            return False
+        power = np.abs(np.fft.rfft(samples * _F_WINDOW)) ** 2
+        return power[60:].sum() > 0.45 * power.sum()  # bins at and above 2 kHz
+
+    def _contextual_f(self, recent, at):
+        for s in recent:
+            if s.word.strip() in _F_CUES and s.prob >= 0.87:
+                self.cue_end = max(self.cue_end, at(s.end_frame + 1))
+        if self.cue_end > self.last_cued_f:
+            for s in recent:
+                if s.word.strip() != "initial_f" or s.prob < 0.860:
+                    continue
+                start = at(s.start_frame)
+                if not (self.cue_end <= start <= self.cue_end + self.rate // 4):
+                    continue
+                if start < self.last_word_end.get("fuck", -1):
+                    continue
+                pcm_start = self.pcm_origin + s.start_frame * 160
+                first_check = pcm_start + 1600  # 100 ms from initial /f/
+                if self.pcm_count < first_check:
+                    continue
+                self.last_cued_f = start
+                if self._frication_at(first_check):
+                    self.context_hold = (start, start + 7 * self.rate // 10)
+                    self.f_recheck = pcm_start + 2240  # verify again at 140 ms
+                break
+        if self.context_hold:
+            start, _ = self.context_hold
+            for s in recent:
+                label = s.word.strip()
+                if ((label in self.f_alternatives or self.competitors.get(label) == "fuck")
+                        and abs(at(s.start_frame) - start) <= self.rate // 10
+                        and s.prob >= 0.856):
+                    self.context_hold = None
+                    break
+
     def _detected_spans(self, now):
         self.pending = {w: p for w, p in self.pending.items() if now < p[1]}
-        if max(self.energy) < 0.008 or not self.decoder.hyp():
-            return
-        recent = [s for s in self.decoder.seg() or ()
-                  if self.pcm_origin + (s.end_frame + 1) * 160 >= self.pcm_count - 2400]
+        if self.context_hold and now >= self.context_hold[1]:
+            self.context_hold = None
+        recent = []
+        if max(self.energy) >= 0.008 and self.decoder.hyp():
+            recent = [s for s in self.decoder.seg() or ()
+                      if self.pcm_origin + (s.end_frame + 1) * 160 >= self.pcm_count - 2400]
         rivals = [(self.competitors[s.word.strip()], s) for s in recent
                   if s.word.strip() in self.competitors]
 
         def at(frame):
             return self.first_frame + (self.pcm_origin + frame * 160) * self.rate // 16000
+
+        if self.context_enabled and recent:
+            self._contextual_f(recent, at)
+        if self.context_hold and self.f_recheck is not None and self.pcm_count >= self.f_recheck:
+            if not self._frication_at(self.f_recheck):
+                self.context_hold = None
+            self.f_recheck = None
 
         for word, rival in rivals:
             pending = self.pending.get(word)
@@ -153,6 +228,12 @@ class StreamingSpotter:
             prefix = label in self.prefixes
             word = self.prefixes[label] if prefix else self.labels[label][0]
             threshold = self.calibration.get(word, {}).get("prefix" if prefix else "full", 0.0)
+            contextual_match = (not prefix and word == "fuck" and self.context_hold is not None
+                                and self.context_hold[0] <= at(segment.start_frame))
+            if contextual_match:
+                # Independent phrase and frication evidence support a marginal
+                # whole-word score. Clean alternatives still have veto priority.
+                threshold -= 0.003
             if segment.prob < threshold:
                 continue
             self.seen.add(key)
@@ -172,11 +253,14 @@ class StreamingSpotter:
             self.pending.pop(word, None)
             self.last_word_end[word] = offset
             self.detections += 1
+            _, phones, remaining = self.labels[label]
+            tail = min(self.rate * 0.32, remaining * (offset - onset) / phones)
+            if contextual_match:
+                onset = min(onset, self.context_hold[0])
+                self.context_hold = None
             if self.dry_run:
                 print(f"[CENSOR] {word} at {onset / self.rate:.2f}s", flush=True)
                 continue
-            _, phones, remaining = self.labels[label]
-            tail = min(self.rate * 0.32, remaining * (offset - onset) / phones)
             yield max(self.first_frame, onset - self.pad), offset + round(tail) + self.pad
 
     def mute_spans(self, window: AnalysisWindow) -> list[tuple[int, int]]:
@@ -197,6 +281,9 @@ class StreamingSpotter:
             (max(self.first_frame, onset - self.pad), min(end, deadline))
             for onset, deadline, _ in self.pending.values()
         ]
+        if self.context_hold and not self.dry_run:
+            onset, deadline = self.context_hold
+            self.provisional.append((max(self.first_frame, onset - self.pad), min(end, deadline)))
 
         # Keep the predicted word tail active as new audio arrives.
         merged = merge_spans(spans)
