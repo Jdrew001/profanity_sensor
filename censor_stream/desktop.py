@@ -18,9 +18,10 @@ from .utils import CABLE_CAPTURE, CABLE_PLAYBACK, HEADSET
 
 
 class Desktop:
-    def __init__(self, tab="live", media_path=None):
+    def __init__(self, tab="live", media_path=None, *, start_system=False):
         self._tab = tab
         self._initial_file = media_path
+        self._start_system = start_system and tab == "live"
         self._lock = threading.RLock()
         self._media_lock = threading.Lock()
         self._phase = "idle"
@@ -62,7 +63,13 @@ class Desktop:
             except Exception as exc:
                 error = str(exc)
             self._initial_file = None
-        return {"tab": self._tab, "devices": self.devices(), "media": media, "error": error}
+        devices = self.devices()
+        with self._lock:
+            if self._start_system:
+                self._start_system = False
+                if devices["cable"] and devices["preferred"] is not None:
+                    self.start_filter("system", devices["preferred"])
+        return {"tab": self._tab, "devices": devices, "media": media, "error": error}
 
     def state(self):
         with self._lock:
@@ -166,14 +173,14 @@ class Desktop:
             self._close_media()
 
 
-def main(argv):
+def main(argv, *, start_system=False):
     import webview
 
     parser = argparse.ArgumentParser(prog="censor-stream gui")
     parser.add_argument("--media", action="store_true")
     parser.add_argument("file", nargs="?", type=Path)
     opts = parser.parse_args(argv)
-    app = Desktop("media" if opts.media or opts.file else "live", opts.file)
+    app = Desktop("media" if opts.media or opts.file else "live", opts.file, start_system=start_system)
     entry = Path(__file__).with_name("ui") / "index.html"
     window = webview.create_window("Profanity Sensor", str(entry), js_api=app, width=1216,
                                    height=800, min_size=(650, 560), background_color="#f6f7f2")

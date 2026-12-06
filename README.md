@@ -15,6 +15,17 @@ The command-line entry point is `main.py`. Use `python main.py gui` to open the 
 
 ## Windows desktop audio
 
+**Windows executable.** Double-click `Profanity Sensor.exe` to open the app and start filtering desktop audio. It uses the available VB-CABLE route and playback device. **Stop filter** or closing the window restores your previous audio route. If the cable or playback device is missing, the app opens its setup controls. Drop a local audio or video file onto the executable to open the media player instead.
+
+The executable includes Python, the live English recognizer, and FFmpeg. The media player downloads its Whisper model on first use if it is absent from the local cache. To build the single-file executable from source, install the dependencies below, then run these commands from the repository:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install "pyinstaller>=6.14,<7"
+.\tools\build-windows.ps1
+```
+
+The build writes `dist\Profanity Sensor.exe`.
+
 Use 64-bit Python 3.12. Install the virtual audio driver with administrator approval. [VB-CABLE download](https://vb-audio.com/Cable/)
 
 Run these commands from the repository in PowerShell.

@@ -9,6 +9,24 @@ from censor_stream.desktop import Desktop
 
 @unittest.skipUnless(sys.platform == "win32", "Windows desktop UI")
 class DesktopTests(unittest.TestCase):
+    def test_packaged_app_starts_desktop_audio_once_if_available(self):
+        for tab, cable, output, should_start in (
+            ("live", True, 8, True),
+            ("live", False, 8, False),
+            ("live", True, None, False),
+            ("media", True, 8, False),
+        ):
+            with self.subTest(tab=tab, cable=cable, output=output):
+                app = Desktop(tab, start_system=True)
+                devices = {"cable": cable, "preferred": output}
+                with patch.object(app, "devices", return_value=devices), patch.object(app, "start_filter") as start:
+                    app.bootstrap()
+                    app.bootstrap()
+                    if should_start:
+                        start.assert_called_once_with("system", output)
+                    else:
+                        start.assert_not_called()
+
     def test_close_while_starting_does_not_open_audio_route(self):
         initializing, resume = threading.Event(), threading.Event()
         app = Desktop()
