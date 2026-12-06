@@ -234,21 +234,11 @@ info(f"latency_ms={latency_ms}  →  delay_samples={delay_samples}  ({latency_ms
 info(f"window_ms={window_ms}   →  window_samples={window_samples}  ({window_ms/1000:.1f}s of audio)")
 info(f"chunk_ms={chunk_ms}     →  hop_samples={hop_samples}")
 
-if delay_samples >= window_samples:
-    warn(f"latency_ms ({latency_ms}) >= window_ms ({window_ms})")
-    info("The word may already have played out before the ASR window containing it is analysed.")
-    info("Fix: increase --latency-ms to at least window_ms + chunk_ms, e.g. --latency-ms 2600")
-elif delay_samples < hop_samples:
-    fail(f"latency_ms ({latency_ms}) < chunk_ms ({chunk_ms}) — buffer too short to ever patch")
+if delay_samples < hop_samples or window_samples < hop_samples:
+    fail("The playback delay and window must each be at least as long as the ASR hop.")
 else:
-    ok(f"Timing looks valid: latency ({latency_ms}ms) < window ({window_ms}ms)")
-
-# Key ratio
-headroom_ms = window_ms - latency_ms
-info(f"Detection headroom: {headroom_ms}ms — word must be spoken at least {headroom_ms}ms before the window ends to be caught")
-if headroom_ms < 300:
-    warn("Headroom < 300ms — words near the end of a window may be missed")
-    info("Try: --window-ms 3000 --latency-ms 2000")
+    ok("The playback delay and window cover the ASR hop.")
+    info(f"ASR has about {latency_ms - chunk_ms} ms of headroom after the oldest frame in each hop.")
 
 # ─────────────────────────────────────────────────
 # SUMMARY
@@ -258,10 +248,10 @@ section("Summary")
 if not has_speech:
     fail("MAIN PROBLEM: VAD blocked all windows — ASR never ran")
     print()
-    print("  Quick fix: run with --log-level INFO and speak; if you see")
+    print("  Run with --dry-run and speak. If you see")
     print("  no '[CENSOR]' lines, add --no-vad to bypass VAD for testing:")
     print()
-    print("    python main.py --model tiny --log-level INFO --no-vad")
+    print("    python main.py --model tiny --dry-run --no-vad")
     print()
 elif not words:
     fail("MAIN PROBLEM: Whisper returned no words — check mic level and model")
@@ -271,12 +261,11 @@ elif not words:
 elif not matched_any:
     warn("Pipeline works but no profanity was detected in this sample")
     print()
-    print("  Run the main script with INFO logging to see live transcriptions:")
+    print("  Run a dry run to see which words matched:")
     print()
-    print("    python main.py --model tiny --log-level INFO")
+    print("    python main.py --model tiny --dry-run")
     print()
-    print("  Watch for '[CENSOR]' lines. If Whisper is transcribing words but")
-    print("  they aren't matching, the words need to be added to config.toml.")
+    print("  Compare the words printed above with the matches in '[CENSOR]' lines.")
 else:
     ok("All pipeline stages passed — censoring should be working")
     print()

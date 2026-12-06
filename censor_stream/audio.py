@@ -14,6 +14,8 @@ def tone_beep(
     freq: float = 1000.0,
     gain: float = 0.3,
     fade_ms: float = 5.0,
+    *,
+    sample_rate: int = config.SAMPLE_RATE,
 ) -> np.ndarray:
     """
     Generate a sine-wave beep with short fade-in and fade-out to prevent
@@ -28,15 +30,15 @@ def tone_beep(
     Returns:
         float32 array of length int(duration_s * SAMPLE_RATE).
     """
-    n = int(duration_s * config.SAMPLE_RATE)
+    n = round(duration_s * sample_rate)
     if n == 0:
         return np.empty(0, dtype=np.float32)
 
-    t = np.arange(n) / config.SAMPLE_RATE
+    t = np.arange(n) / sample_rate
     wave = np.sin(2.0 * np.pi * freq * t) * gain
 
     # Apply short linear fade to avoid clicks
-    fade_samples = min(int(fade_ms / 1000.0 * config.SAMPLE_RATE), n // 2)
+    fade_samples = min(int(fade_ms / 1000.0 * sample_rate), n // 2)
     if fade_samples > 0:
         ramp = np.linspace(0.0, 1.0, fade_samples)
         wave[:fade_samples] *= ramp
@@ -54,6 +56,8 @@ def replace_with_beep(
     start_idx: int,
     end_idx: int,
     gain_floor: float = 0.05,
+    *,
+    sample_rate: int = config.SAMPLE_RATE,
 ) -> None:
     """
     Replace audio[start_idx:end_idx] in-place with a volume-matched beep.
@@ -74,8 +78,8 @@ def replace_with_beep(
     if end_idx <= start_idx:
         return
 
-    duration_s = (end_idx - start_idx) / config.SAMPLE_RATE
-    beep = tone_beep(duration_s)
+    duration_s = (end_idx - start_idx) / sample_rate
+    beep = tone_beep(duration_s, sample_rate=sample_rate)
 
     if len(beep) == 0:
         return
@@ -87,12 +91,5 @@ def replace_with_beep(
     rms_beep = float(np.sqrt(np.mean(beep ** 2) + 1e-9))
     target_gain = max(rms_seg / (rms_beep + 1e-9), gain_floor)
     beep_scaled = beep * target_gain
-
-    # Trim / pad beep to exactly match segment length (should already match)
-    seg_len = end_idx - start_idx
-    if len(beep_scaled) > seg_len:
-        beep_scaled = beep_scaled[:seg_len]
-    elif len(beep_scaled) < seg_len:
-        beep_scaled = np.pad(beep_scaled, (0, seg_len - len(beep_scaled)))
 
     audio[start_idx:end_idx] = np.clip(beep_scaled, -0.99, 0.99)

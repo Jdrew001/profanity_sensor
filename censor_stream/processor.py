@@ -1,328 +1,210 @@
-
 from __future__ import annotations
 
 import argparse
 import logging
-import queue
+import math
 import re
-import sys
 import threading
 import time
-from typing import Optional
+from collections import deque
+from contextlib import ExitStack
+from math import gcd
 
 import numpy as np
 import sounddevice as sd
+from scipy.signal import resample_poly
 
-from . import asr
-from . import audio
-from . import config
+from . import asr, audio, config
+from .timeline import AnalysisWindow, DelayedAudio
+from .utils import AudioRoute
 
 log = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _merge_spans(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    """Merge overlapping or adjacent (s, e) time spans."""
-    if not spans:
-        return []
-    merged = []
-    s, e = sorted(spans)[0]
-    for ns, ne in sorted(spans)[1:]:
-        if ns <= e:          # overlap or adjacent
-            e = max(e, ne)
+def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
         else:
-            merged.append((s, e))
-            s, e = ns, ne
-    merged.append((s, e))
+            merged.append((start, end))
     return merged
 
 
-# ---------------------------------------------------------------------------
-# Main class
-# ---------------------------------------------------------------------------
-
 class CensorLoop:
-    """
-    Manages real-time audio capture, ASR processing, and censored playback.
-
-    Architecture (threads):
-      sounddevice callback  →  input_q  →  _drain_thread  →  _ring_buffer
-                                                          →  _asr_q
-      _asr_thread  ← _asr_q
-      _asr_thread  → patches _playback_buffer (under _buf_lock)
-
-      sounddevice output callback  ← _playback_buffer (under _buf_lock)
-    """
-
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
+        self.fast = args.profile == "windows-fast"
+        if self.fast:
+            self.route = AudioRoute.windows(args.source, args.input_id, args.output_id)
+        else:
+            self.route = AudioRoute(args.input_id, args.output_id, config.SAMPLE_RATE,
+                                    config.CHANNELS, config.CHANNELS)
+        self.rate = self.route.rate
+        self.pad_s = config.CENSOR_PAD_S if args.pad_ms is None else args.pad_ms / 1000
+        self.window_samples = self.rate * args.window_ms // 1000
+        self.timeline = DelayedAudio(
+            self.route.input_channels,
+            delay=self.rate * args.latency_ms // 1000,
+            window=self.window_samples,
+            hop=self.rate * args.chunk_ms // 1000,
+            lookahead=self.rate * args.lookahead_ms // 1000,
+        )
+
         self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._stream_flags = 0
+        self._asr_errors = 0
+        self._delay_ms: deque[float] = deque(maxlen=8192)
+        self._analysis_ms: deque[float] = deque(maxlen=8192)
+        self._patterns = [re.compile(pattern, re.IGNORECASE) for pattern, _ in config.SMART_PATTERNS]
+        factor = gcd(asr.SAMPLE_RATE, self.rate)
+        self._asr_ratio = (asr.SAMPLE_RATE // factor, self.rate // factor)
 
-        # ── Derived sample counts ────────────────────────────────────────────
-        self._hop_samples     = int(config.SAMPLE_RATE * args.chunk_ms / 1000.0)
-        self._window_samples  = int(config.SAMPLE_RATE * args.window_ms / 1000.0)
-        self._delay_samples   = int(config.SAMPLE_RATE * args.latency_ms / 1000.0)
+        print(self.route.describe(), flush=True)
+        print(f"Loading {args.model} on {args.device}...", flush=True)
+        self._model = asr.load_model(
+            args.model, args.device, cpu_threads=4 if self.fast else 0,
+            window_ms=args.window_ms if self.fast else None,
+        )
+        self._vad = None if args.no_vad else asr.load_vad()
+        if self.fast:
+            warmup = np.zeros(asr.SAMPLE_RATE * args.window_ms // 1000, dtype=np.float32)
+            asr.transcribe_audio(self._model, warmup, fast=True)
 
-        # ── Queues ───────────────────────────────────────────────────────────
-        # input_q: raw chunks from the sounddevice callback
-        self._input_q: queue.Queue[np.ndarray] = queue.Queue(maxsize=200)
-        # _asr_q: full windows ready for transcription
-        self._asr_q: queue.Queue[np.ndarray] = queue.Queue(maxsize=4)
+    def _capture(self, samples: np.ndarray, status) -> int:
+        start = self.timeline.capture(
+            samples, discontinuity=status.input_overflow or status.input_underflow
+        )
+        self._wake.set()
+        return start
 
-        # ── Playback buffer (protected by lock) ──────────────────────────────
-        # Stores float32 samples as a list; index 0 = oldest (next to play).
-        # Using a plain list lets us do np.array(buf) cheaply for patching
-        # and slice-assign for writes.
-        buf_capacity = self._delay_samples + 20 * self._hop_samples
-        self._playback_buffer: list[float] = []
-        self._buf_capacity = buf_capacity
-        self._buf_lock = threading.Lock()
+    def _input_callback(self, samples, frames, time_info, status) -> None:
+        self._stream_flags += bool(status)
+        self._capture(samples, status)
 
-        # ── ML models ────────────────────────────────────────────────────────
-        print("Loading ASR model…", flush=True)
-        self._asr_model = asr.load_model(args.model, args.device)
-        self._vad = asr.load_vad()
-        print("Models loaded.", flush=True)
+    def _output_callback(self, output, frames, time_info, status) -> None:
+        self._stream_flags += bool(status)
+        self.timeline.render(output, mute_unchecked=False)
 
-        # ── Pre-compile profanity regex patterns ─────────────────────────────
-        self._smart_regex: list[tuple[re.Pattern, str]] = [
-            (re.compile(p, re.IGNORECASE), canon)
-            for p, canon in config.SMART_PATTERNS
-        ]
+    def _duplex_callback(self, samples, output, frames, time_info, status) -> None:
+        self._stream_flags += bool(status)
+        captured = self._capture(samples, status)
+        played = self.timeline.render(output, mute_unchecked=not self.args.dry_run)
+        if played is not None and time_info.inputBufferAdcTime and time_info.outputBufferDacTime:
+            device_delay = time_info.outputBufferDacTime - time_info.inputBufferAdcTime
+            self._delay_ms.append((device_delay + (captured - played) / self.rate) * 1000)
 
-        # ── Ring buffer for ASR window assembly ──────────────────────────────
-        self._ring = asr.ChunkRingBuffer(capacity_samples=self._window_samples)
-        self._ring_lock = threading.Lock()
+    def _patches(self, window: AnalysisWindow) -> list[tuple[int, np.ndarray]]:
+        mono = window.samples.mean(axis=1)
+        analysis_audio = resample_poly(mono, *self._asr_ratio)
+        if self._vad is not None and not asr.check_for_speech(self._vad, analysis_audio):
+            return []
 
-    # ── Audio callbacks ──────────────────────────────────────────────────────
+        started = time.monotonic()
+        segments = asr.transcribe_audio(self._model, analysis_audio, fast=self.fast)
+        self._analysis_ms.append((time.monotonic() - started) * 1000)
 
-    def _input_callback(
-        self,
-        indata: np.ndarray,
-        frames: int,
-        time_info,
-        status,
-    ) -> None:
-        """Called by sounddevice on the capture thread for each hop."""
-        if status:
-            log.warning("Input stream status: %s", status)
-        mono = indata[:, 0].copy()
-        try:
-            self._input_q.put_nowait(mono)
-        except queue.Full:
-            log.warning("input_q full — dropping chunk (ASR can't keep up)")
-        # Also push directly to playback buffer
-        with self._buf_lock:
-            self._playback_buffer.extend(mono.tolist())
-            # Trim front if we've grown beyond capacity
-            excess = len(self._playback_buffer) - self._buf_capacity
-            if excess > 0:
-                del self._playback_buffer[:excess]
-
-    def _output_callback(
-        self,
-        outdata: np.ndarray,
-        frames: int,
-        time_info,
-        status,
-    ) -> None:
-        """Called by sounddevice on the playback thread for each output block."""
-        if status:
-            log.warning("Output stream status: %s", status)
-        with self._buf_lock:
-            available = len(self._playback_buffer)
-            n = min(available, frames)
-            if n > 0:
-                outdata[:n, 0] = self._playback_buffer[:n]
-                del self._playback_buffer[:n]
-            if n < frames:
-                outdata[n:, 0] = 0.0  # silence on underrun
-
-    # ── Worker threads ───────────────────────────────────────────────────────
-
-    def _drain_thread(self) -> None:
-        """
-        Drains input_q and feeds chunks into the ring buffer.
-        When a full window is ready, posts it to _asr_q (non-blocking).
-        Runs continuously so ASR latency never blocks audio capture.
-        """
-        last_post_time = 0.0
-
-        while not self._stop.is_set():
-            try:
-                chunk = self._input_q.get(timeout=0.05)
-            except queue.Empty:
-                continue
-
-            with self._ring_lock:
-                self._ring.append(chunk)
-                is_full = self._ring.is_full()
-                if is_full:
-                    window = self._ring.to_array()
-
-            if not is_full:
-                continue
-
-            # Throttle: only post a new ASR window every chunk_ms
-            now = time.monotonic()
-            if (now - last_post_time) < (self.args.chunk_ms / 1000.0):
-                continue
-            last_post_time = now
-
-            try:
-                self._asr_q.put_nowait(window)
-            except queue.Full:
-                log.debug("asr_q full — ASR thread still busy, skipping window")
-
-    def _asr_thread(self) -> None:
-        """
-        Pulls windows from _asr_q, runs VAD + transcription, and patches
-        the playback buffer with beeps for detected profanity spans.
-        """
-        while not self._stop.is_set():
-            try:
-                window_audio = self._asr_q.get(timeout=0.1)
-            except queue.Empty:
-                continue
-
-            # ── VAD check (skip silent windows) ─────────────────────────────
-            if not asr.check_for_speech(self._vad, window_audio):
-                log.debug("VAD: silent window, skipping ASR")
-                continue
-
-            # ── Transcription ────────────────────────────────────────────────
-            try:
-                segments = asr.transcribe_audio(self._asr_model, window_audio)
-            except Exception:
-                log.exception("ASR transcription error")
-                continue
-
-            # ── Detect profanity spans ───────────────────────────────────────
-            raw_spans: list[tuple[float, float]] = []
-            for seg in segments:
-                for w in seg.words or []:
-                    token = asr.normalise_token(w.word)
-                    matched = False
-
-                    if token in config.PROFANITY_LIST:
-                        log.info("[CENSOR] list match: '%s' @ %.2f–%.2fs", token, w.start, w.end)
-                        matched = True
-                    else:
-                        # Strip ALL non-alnum for regex (leetspeak matching)
-                        token_stripped = re.sub(r"[^a-z0-9]", "", token)
-                        for rgx, canon in self._smart_regex:
-                            if rgx.fullmatch(token_stripped):
-                                log.info(
-                                    "[CENSOR] pattern match: '%s' → %s @ %.2f–%.2fs",
-                                    w.word, canon, w.start, w.end,
-                                )
-                                matched = True
-                                break
-
-                    if matched:
-                        pad = config.CENSOR_PAD_S
-                        raw_spans.append((max(0.0, w.start - pad), w.end + pad))
-
-            if not raw_spans:
-                continue
-
-            # Merge overlapping spans to avoid double-beeping
-            spans = _merge_spans(raw_spans)
-
-            # ── Patch playback buffer ────────────────────────────────────────
-            with self._buf_lock:
-                buf_len = len(self._playback_buffer)
-                if buf_len == 0:
+        spans = []
+        for segment in segments:
+            for word in segment.words or []:
+                token = asr.normalise_token(word.word)
+                if token not in config.PROFANITY_LIST:
+                    stripped = re.sub(r"[^a-z0-9]", "", token)
+                    if not any(pattern.fullmatch(stripped) for pattern in self._patterns):
+                        continue
+                start = max(0, math.floor((word.start - self.pad_s) * self.rate))
+                end = min(len(mono), math.ceil((word.end + self.pad_s) * self.rate))
+                if start >= end:
                     continue
+                if self.args.dry_run:
+                    print(f"[CENSOR] {token} at {(window.start + start) / self.rate:.2f}s", flush=True)
+                else:
+                    spans.append((start, end))
 
-                tail = np.array(self._playback_buffer, dtype=np.float32)
-                tail_len = len(tail)
-        
-    # How many samples ago did this window START entering the buffer?
-    # The window is window_samples long; the buffer head is the oldest
-    # audio not yet played. We need to find where in the buffer the
-    # window's t=0 maps to.
-    #
-    # The playback buffer holds `delay_samples` of unplayed audio.
-    # The window we just transcribed ended ~now, meaning its END maps
-    # to roughly `delay_samples` samples from the front of the buffer.
-    # Its START maps to `delay_samples + window_samples` back.
-    
-                window_start_in_buf = tail_len - self._delay_samples - self._window_samples
+        patches = []
+        for start, end in _merge_spans(spans):
+            beep = mono[start:end].copy()
+            audio.replace_with_beep(beep, 0, len(beep), sample_rate=self.rate)
+            patches.append((window.start + start, beep))
+        return patches
 
-                patched = False
-                for s, e in spans:
-                    s_idx = int(window_start_in_buf + s * config.SAMPLE_RATE)
-                    e_idx = int(window_start_in_buf + e * config.SAMPLE_RATE)
-        
-                    # Clamp to valid buffer range
-                    s_idx = max(0, s_idx)
-                    e_idx = min(tail_len, e_idx)
-        
-                if e_idx > s_idx:
-                    log.debug("Patching buffer[%d:%d] (buf_len=%d)", s_idx, e_idx, tail_len)
-                    audio.replace_with_beep(tail, s_idx, e_idx)
-                    patched = True
+    def _worker(self) -> None:
+        while not self._stop.is_set():
+            self._wake.wait(0.1)
+            self._wake.clear()
+            window = self.timeline.newest_window()
+            if window is None:
+                continue
+            try:
+                patches = self._patches(window)
+            except Exception:
+                self._asr_errors += 1
+                if self._asr_errors == 1:
+                    log.exception("Speech recognition failed")
+                continue
+            self.timeline.complete(window, patches)
 
-            if patched:
-                self._playback_buffer[:] = tail.tolist()
+    def _open_streams(self, stack: ExitStack) -> list:
+        options = dict(samplerate=self.rate, dtype="float32")
+        if self.fast:
+            wasapi = sd.WasapiSettings(auto_convert=True)
+            stream = sd.Stream(
+                **options, device=(self.route.input_id, self.route.output_id),
+                channels=(self.route.input_channels, self.route.output_channels),
+                extra_settings=(wasapi, wasapi), latency="low", callback=self._duplex_callback,
+            )
+            return [stack.enter_context(stream)]
 
-        # ── VAD check (skip silent windows) ─────────────────────────────
-            if not self.args.no_vad and not asr.check_for_speech(self._vad, window_audio):
-                log.debug("VAD: silent window, skipping ASR")
-                continue       
-    
-    # ── Public entry point ───────────────────────────────────────────────────
-
-    def run(self) -> None:
-        """Start all streams and worker threads; block until Ctrl-C."""
-        blocksize = 512  # output callback block size (≈32 ms @ 16 kHz)
-
-        out_stream = sd.OutputStream(
-            samplerate=config.SAMPLE_RATE,
-            channels=config.CHANNELS,
-            dtype="float32",
-            device=self.args.output_id,
-            blocksize=blocksize,
-            callback=self._output_callback,
-        )
-        in_stream = sd.InputStream(
-            samplerate=config.SAMPLE_RATE,
-            channels=config.CHANNELS,
-            dtype="float32",
-            device=self.args.input_id,
-            blocksize=self._hop_samples,
+        source = stack.enter_context(sd.InputStream(
+            **options, channels=self.route.input_channels, device=self.route.input_id,
             callback=self._input_callback,
-        )
+        ))
+        playback = stack.enter_context(sd.OutputStream(
+            **options, channels=self.route.output_channels, device=self.route.output_id,
+            callback=self._output_callback,
+        ))
+        return [source, playback]
 
-        drain_t = threading.Thread(target=self._drain_thread, name="drain", daemon=True)
-        asr_t   = threading.Thread(target=self._asr_thread,  name="asr",   daemon=True)
-
-        out_stream.start()
-        in_stream.start()
-        drain_t.start()
-        asr_t.start()
-
-        print(
-            f"Running — latency {self.args.latency_ms} ms, "
-            f"window {self.args.window_ms} ms, "
-            f"hop {self.args.chunk_ms} ms.  "
-            "Press Ctrl-C to stop.",
-            flush=True,
-        )
-
+    def run(self, duration_s: float | None = None) -> None:
+        worker = threading.Thread(target=self._worker, name="speech-recognition", daemon=True)
         try:
-            while True:
-                time.sleep(0.5)
+            with ExitStack() as stack:
+                streams = self._open_streams(stack)
+                worker.start()
+                if self.route.cable_id is not None:
+                    from .windows_audio import route_default_playback
+
+                    cable_name = sd.query_devices(self.route.cable_id, kind="output")["name"]
+                    stack.enter_context(route_default_playback(cable_name))
+                print(
+                    f"Running with {self.args.latency_ms} ms buffering. Press Ctrl+C to stop.",
+                    flush=True,
+                )
+                started = time.monotonic()
+                while duration_s is None or time.monotonic() - started < duration_s:
+                    if not all(stream.active for stream in streams):
+                        raise RuntimeError("An audio device stopped. Check the connection and start again.")
+                    time.sleep(0.1)
         except KeyboardInterrupt:
-            print("\nStopping…", flush=True)
+            pass
         finally:
             self._stop.set()
-            drain_t.join(timeout=1.0)
-            asr_t.join(timeout=2.0)
-            in_stream.stop();  in_stream.close()
-            out_stream.stop(); out_stream.close()
-            print("Stopped.", flush=True)
+            self._wake.set()
+            if worker.ident is not None:
+                worker.join(2)
+            self._report()
+
+    def _report(self) -> None:
+        print(
+            f"Stream status events: {self._stream_flags}. "
+            f"Missing output audio: {1000 * self.timeline.missing_frames / self.rate:.0f} ms. "
+            f"Muted unchecked audio: {1000 * self.timeline.muted_frames / self.rate:.0f} ms. "
+            f"Skipped ASR windows: {self.timeline.skipped_hops}. "
+            f"ASR errors: {self._asr_errors}.",
+            flush=True,
+        )
+        if self._delay_ms:
+            print(f"Capture-to-playback delay p95: {np.percentile(self._delay_ms, 95):.0f} ms.")
+        if self._analysis_ms:
+            print(f"Speech recognition p95: {np.percentile(self._analysis_ms, 95):.0f} ms.")

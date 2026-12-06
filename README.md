@@ -1,6 +1,6 @@
 # Real-Time Voice Profanity Beeper
 
-This project captures microphone audio, keeps a small playback delay, transcribes short windows with **faster-whisper**, and replaces detected profanity spans with a beep before the audio is sent to the output device.
+This project delays live audio, transcribes short windows locally with **faster-whisper**, and replaces detected profanity with a beep before playback. It can filter the Windows desktop playback mix or a microphone.
 
 The code lives in the `censor_stream` package, with `main.py` as the command-line entry point.
 
@@ -9,7 +9,25 @@ The code lives in the `censor_stream` package, with `main.py` as the command-lin
 > - The latency is intentional. The delay buffer gives Whisper time to detect a word before that audio reaches the output device.
 > - If you want to use this with games or voice chat, route the script's output to a virtual microphone such as VB-CABLE, BlackHole, or JACK/PipeWire, then select that device in the app.
 
-## Quick Start
+## Windows desktop audio
+
+Use 64-bit Python 3.12. Install the virtual audio driver with administrator approval. [VB-CABLE download](https://vb-audio.com/Cable/)
+
+Run these commands from the repository in PowerShell.
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe main.py --profile windows-fast
+```
+
+The Windows profile sends the default Windows playback mix through VB-CABLE and plays the filtered stereo audio on the headset. Apps set to **Default** follow the route. If an app uses a fixed playback device, select **Default** or **CABLE Input** in that app. Leave VB-CABLE's **Listen to this device** setting off to avoid a second copy of the audio.
+
+The filter prefers the Razer Raiju V3 Pro when available. Use `--print-devices` to find the Windows WASAPI ID for a different headset and pass it with `--output-id`. Press Ctrl+C to stop and restore the prior Windows playback defaults. After a forced termination, use Windows Sound settings to restore your headset manually.
+
+The first run downloads `tiny.en`. Recognition runs locally on the CPU. Use `--latency-ms` to adjust the playback buffer and review muted audio, skipped windows, and measured delay when the filter stops. Audio that reaches playback before its analysis finishes is briefly muted. To filter a physical microphone instead, add `--source mic` to the Windows command.
+
+## Standard microphone quick start
 
 1. Install dependencies:
     ```bash
@@ -36,7 +54,7 @@ The code lives in the `censor_stream` package, with `main.py` as the command-lin
     python main.py --model tiny --input-id 1 --output-id 5
     ```
 
-## Troubleshooting with diagnose.py
+## Microphone troubleshooting with diagnose.py
 
 If the main app is not detecting profanity, or crashes on startup, use the diagnostic tool to identify exactly where the pipeline is failing:
 
@@ -53,7 +71,7 @@ The tool steps through the entire detection pipeline:
 5. **VAD** — Tests voice activity detection (speech vs. silence).
 6. **Whisper** — Loads the model and transcribes the recorded audio.
 7. **Token Matching** — Shows which words matched the profanity rules.
-8. **Buffer Timing** — Validates that `--latency-ms` and `--window-ms` are compatible.
+8. **Buffer Timing** — Shows the standard microphone profile's timing assumptions.
 
 Each step reports what worked (✓), what didn't (✗), and what to try next. This tool is invaluable for:
 - Debugging low mic levels or wrong input device.
@@ -76,9 +94,9 @@ Each step reports what worked (✓), what didn't (✗), and what to try next. Th
 
 ## How It Works
 
-- Capture 16 kHz mono audio from the microphone with `sounddevice`.
-- Hold audio in a delay buffer before playback.
-- Analyze overlapping audio windows in the background to get word timestamps.
+- Capture the selected audio with `sounddevice` and delay it at the playback sample rate.
+- Resample to 16 kHz mono for analysis and preserve stereo in the Windows playback path.
+- Analyze overlapping audio windows in the background and map word timestamps to captured frames.
 - Match detected words against the profanity rules in `censor_stream/config.py`.
 - Replace the matched span in the delayed buffer with a 1 kHz beep.
 
@@ -93,8 +111,8 @@ Each step reports what worked (✓), what didn't (✗), and what to try next. Th
 
 The `config.toml` file (optional) lets you override defaults without editing code:
 
-- `sample_rate` — Audio sample rate (default: 16000 Hz).
-- `channels` — Number of audio channels (default: 1).
+- `sample_rate` — Standard microphone profile sample rate (default: 16000 Hz).
+- `channels` — Standard microphone profile channel count (default: 1).
 - `censor_pad_s` — Extra padding (seconds) around each detected word before beeping (default: 0.05).
 - `profanity_list` — TOML array of words to censor. Only include words exactly as Whisper transcribes them.
 - `smart_patterns` — Regex patterns to catch obfuscated or leetspeak variants.
