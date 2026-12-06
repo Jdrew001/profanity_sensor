@@ -43,6 +43,7 @@ class CensorLoop:
 
         self._stop = threading.Event()
         self._wake = threading.Event()
+        self._on_level = None
         self._stream_flags = 0
         self._asr_errors = 0
         self._delay_ms: deque[float] = deque(maxlen=8192)
@@ -141,6 +142,8 @@ class CensorLoop:
                 continue
             provisional = self._spotter.provisional if self.streaming else ()
             self.timeline.complete(window, spans, provisional)
+            if self._on_level is not None and self.streaming:
+                self._on_level(window.commit_end / self.rate, self._spotter.energy[-1])
 
     def _open_streams(self, stack: ExitStack) -> list:
         options = dict(samplerate=self.rate, dtype="float32")
@@ -163,7 +166,12 @@ class CensorLoop:
         ))
         return [source, playback]
 
-    def run(self, duration_s: float | None = None) -> None:
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+
+    def run(self, duration_s: float | None = None, *, on_ready=None, on_level=None) -> None:
+        self._on_level = on_level
         worker = threading.Thread(target=self._worker, name="speech-recognition", daemon=True)
         try:
             with ExitStack() as stack:
@@ -179,7 +187,9 @@ class CensorLoop:
                     flush=True,
                 )
                 started = time.monotonic()
-                while duration_s is None or time.monotonic() - started < duration_s:
+                if on_ready is not None:
+                    on_ready()
+                while not self._stop.is_set() and (duration_s is None or time.monotonic() - started < duration_s):
                     if not all(stream.active for stream in streams):
                         raise RuntimeError("An audio device stopped. Check the connection and start again.")
                     time.sleep(0.1)

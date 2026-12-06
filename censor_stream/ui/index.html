@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Profanity Sensor</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header class="mast">
+      <div class="mast-inner">
+        <span class="brand"
+          ><span class="brandmark"
+            ><svg class="icon" aria-hidden="true"><use href="icons.svg#audio-lines"></use></svg></span
+          >Profanity Sensor</span
+        >
+        <nav aria-label="Workspace">
+          <button id="nav-live" class="navbtn selected" aria-current="page">
+            <svg class="icon" aria-hidden="true"><use href="icons.svg#activity"></use></svg> Live filter</button
+          ><button id="nav-media" class="navbtn">
+            <svg class="icon" aria-hidden="true"><use href="icons.svg#film"></use></svg> Media player
+          </button>
+        </nav>
+        <div class="mast-end">
+          <span class="local"
+            ><svg class="icon" aria-hidden="true"><use href="icons.svg#lock-keyhole"></use></svg>
+            On-device</span
+          ><button class="iconbtn" id="help" aria-label="Filter help">
+            <svg class="icon" aria-hidden="true"><use href="icons.svg#circle-help"></use></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main>
+      <section id="live">
+        <div class="page-title">
+          <div>
+            <h1>Live filter<span class="enddot">.</span></h1>
+            <p>Mute detected words in your audio as it plays.</p>
+          </div>
+          <button class="primary" id="start" disabled>
+            <svg class="icon" aria-hidden="true"><use href="icons.svg#play"></use></svg>
+            <span>Start filter</span>
+          </button>
+        </div>
+        <div id="live-error" class="error" role="alert" hidden></div>
+        <div class="console-grid">
+          <section class="monitor">
+            <div class="monitor-head">
+              <div class="panel-title">
+                <svg class="icon" aria-hidden="true"><use href="icons.svg#audio-waveform"></use></svg>
+                <h2>Signal monitor</h2>
+              </div>
+              <span class="signal-tag" id="signal-mode"><i></i> Example signal</span>
+            </div>
+            <div class="scope" id="scope">
+              <canvas
+                id="wave"
+                role="img"
+                aria-label="Example input waveform with the detected word muted"
+              ></canvas>
+            </div>
+            <div class="scope-foot">
+              <div class="legend">
+                <span><i class="key-signal"></i><b id="signal-legend">Signal</b></span
+                ><span id="mute-key"><i class="key-mute"></i>Muted span</span>
+              </div>
+              <div class="scope-switch" aria-label="Example signal view">
+                <button id="raw" aria-pressed="false">Input</button
+                ><button id="filtered" class="chosen" aria-pressed="true">Filtered</button>
+              </div>
+            </div>
+          </section>
+          <section class="card routing">
+            <div class="panel-title">
+              <span class="iconbox"
+                ><svg class="icon" aria-hidden="true"><use href="icons.svg#sliders-horizontal"></use></svg
+              ></span>
+              <h2>Audio routing</h2>
+            </div>
+            <fieldset id="sources" disabled>
+              <legend>Audio source</legend>
+              <div class="source-choices">
+                <label
+                  ><input type="radio" name="source" value="system" checked /><span
+                    ><svg class="icon" aria-hidden="true"><use href="icons.svg#monitor"></use></svg>Desktop
+                    audio</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="source" value="mic" /><span
+                    ><svg class="icon" aria-hidden="true"><use href="icons.svg#mic"></use></svg
+                    >Microphone</span
+                  ></label
+                >
+              </div>
+            </fieldset>
+            <label class="label" for="device">Playback device</label>
+            <div class="select-wrap">
+              <svg class="icon" aria-hidden="true"><use href="icons.svg#headphones"></use></svg
+              ><select id="device" disabled>
+                <option>Detecting devices…</option></select
+              ><svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-down"></use></svg>
+            </div>
+            <div class="route-note" id="route-note" aria-live="polite"></div>
+          </section>
+        </div>
+        <section class="session">
+          <div class="session-heading">
+            <h2>Session overview</h2>
+            <span class="state-tag" id="phase" role="status"><i></i>Standby</span>
+          </div>
+          <div class="metrics">
+            <div class="metric">
+              <div class="metric-label">
+                <svg class="icon" aria-hidden="true"><use href="icons.svg#timer"></use></svg> Playback buffer
+              </div>
+              <div class="metric-value"><span id="buffer">70</span><small>ms</small></div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">
+                <svg class="icon" aria-hidden="true"><use href="icons.svg#activity"></use></svg> Measured
+                delay
+              </div>
+              <div class="metric-value"><span id="latency">—</span><small>ms</small></div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">
+                <svg class="icon" aria-hidden="true"><use href="icons.svg#volume-x"></use></svg> Confirmed
+                detections
+              </div>
+              <div class="metric-value"><span id="count">0</span><small></small></div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">
+                <svg class="icon" aria-hidden="true"><use href="icons.svg#clock-3"></use></svg> Session time
+              </div>
+              <div class="metric-value"><span id="elapsed">00:00</span><small></small></div>
+            </div>
+          </div>
+        </section>
+      </section>
+      <section id="media" hidden>
+        <div class="page-title">
+          <div>
+            <h1>Media player<span class="enddot">.</span></h1>
+            <p>Play a local file with detected words muted ahead of playback.</p>
+          </div>
+          <button class="primary" id="open-file">
+            <svg class="icon" aria-hidden="true"><use href="icons.svg#folder-open"></use></svg> Open file
+          </button>
+        </div>
+        <div id="media-error" class="error" role="alert" hidden></div>
+        <section class="card deck">
+          <div class="deck-stage" id="stage">
+            <div id="empty-stage">
+              <span class="file-emblem"
+                ><svg class="icon" aria-hidden="true"><use href="icons.svg#list-music"></use></svg
+              ></span>
+              <h2>Choose something to play</h2>
+              <p>Open an audio or video file from your PC.</p>
+            </div>
+            <div id="player-slot"></div>
+          </div>
+          <div class="deck-foot" id="media-details" hidden>
+            <div class="file-name">
+              <svg class="icon" aria-hidden="true"><use href="icons.svg#film"></use></svg
+              ><span id="file-name">No file selected</span>
+            </div>
+            <span id="player-status">Waiting for file</span>
+          </div>
+        </section>
+      </section>
+    </main>
+    <dialog id="dialog">
+      <div class="dialog-head">
+        <span class="iconbox"
+          ><svg class="icon" aria-hidden="true"><use href="icons.svg#circle-help"></use></svg></span
+        ><button class="iconbtn" id="dismiss" aria-label="Close help">
+          <svg class="icon" aria-hidden="true"><use href="icons.svg#x"></use></svg>
+        </button>
+      </div>
+      <h2 id="dialog-title"></h2>
+      <div id="dialog-copy"></div>
+      <div class="dialog-foot">
+        <button id="driver" class="primary">
+          <svg class="icon" aria-hidden="true"><use href="icons.svg#arrow-up-right"></use></svg> Open VB-CABLE
+          website</button
+        ><button class="quiet" id="done">Done</button>
+      </div>
+    </dialog>
+  </body>
+</html>

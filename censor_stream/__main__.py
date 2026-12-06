@@ -79,6 +79,10 @@ def _resolve_options(parser: argparse.ArgumentParser, args: argparse.Namespace) 
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["gui"]:
+        from .desktop import main as desktop_main
+        desktop_main(sys.argv[2:])
+        return
     if sys.argv[1:2] == ["media"]:
         from . import media
         media.main(sys.argv[2:])

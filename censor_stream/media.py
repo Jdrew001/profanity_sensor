@@ -17,6 +17,7 @@ import numpy as np
 from . import asr, config
 from .audio import merge_spans, matches_word
 
+FFMPEG_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RATE = 16000
 CORE = 24 * RATE
 CONTEXT = 2 * RATE
@@ -107,7 +108,7 @@ def has_video(source):
         # that don't expose AVStream.disposition.
         probe = [get_ffmpeg_exe(), "-nostdin", "-v", "error", "-i", str(source),
                  "-map", "0:V:0", "-c:v", "copy", "-frames:v", "0", "-f", "null", "-"]
-        video = subprocess.run(probe, stderr=subprocess.DEVNULL).returncode == 0
+        video = subprocess.run(probe, stderr=subprocess.DEVNULL, creationflags=FFMPEG_FLAGS).returncode == 0
     return video
 
 

@@ -15,6 +15,7 @@ dependencies = [
     "webrtcvad>=2.0.10; python_version < '3.10'",
     "faster-whisper>=1.2.1,<2",
     "imageio-ffmpeg>=0.6,<0.7",
+    "pywebview>=6.1,<7; sys_platform == 'win32'",
     "pycaw>=20251023; sys_platform == 'win32'",
     "pocketsphinx==5.0.4; sys_platform == 'win32'",
     "av>=11; sys_platform == 'win32'",
@@ -26,7 +27,7 @@ dependencies = [
 censor-stream = "censor_stream.__main__:main"
  
 [tool.setuptools.package-data]
-censor_stream = ["calibration.json"]
+censor_stream = ["calibration.json", "ui/*"]
 
 [tool.setuptools.packages.find]
 where = ["."]

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import html
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import secrets
 import subprocess
@@ -15,7 +15,7 @@ import numpy as np
 from scipy.signal import resample_poly
 
 from . import asr
-from .media import CLOCK, RATE, word_spans
+from .media import CLOCK, FFMPEG_FLAGS, RATE, word_spans
 
 PLAY_RATE = 48000
 BLOCK = PLAY_RATE * 5
@@ -64,8 +64,9 @@ def stream_media(path, model, pad_ms, destination):
                        "-frag_duration", "500000", "-f", "mp4", "pipe:1"]
     failures = []
     with ExitStack() as stack:
-        decoder = stack.enter_context(subprocess.Popen(decode, stdout=subprocess.PIPE))
-        encoder = stack.enter_context(subprocess.Popen(encode, stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+        decoder = stack.enter_context(subprocess.Popen(decode, stdout=subprocess.PIPE, creationflags=FFMPEG_FLAGS))
+        encoder = stack.enter_context(subprocess.Popen(encode, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                       creationflags=FFMPEG_FLAGS))
         def feed():
             try:
                 with encoder.stdin:
@@ -92,34 +93,68 @@ def stream_media(path, model, pad_ms, destination):
             feeder.join()
 
 
-def play(path: Path, model_name, device, pad_ms):
+def media_server(path: Path, model_name, device, pad_ms):
     from .media import has_video
 
     path = path.resolve(strict=True)
     element = "video" if has_video(path) else "audio"
-    model = asr.load_model(model_name, device)
+    model = None
+    playback_lock = threading.Lock()
     token = "/" + secrets.token_urlsafe(24)
     name = html.escape(path.name)
-    page = (f'<!doctype html><html lang="en"><meta charset="utf-8">'
-            f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>{name}</title>'
-            f'<body style="background:#101114;color:white;font:16px Roboto,system-ui,sans-serif;margin:4vw">'
-            f'<h1>{name}</h1><{element} aria-label="{name}" controls preload="none" style="width:100%;max-height:72vh" '
-            f'src="{token}/play.mp4"></{element}></body></html>').encode()
+    ui = Path(__file__).with_name("ui")
+    poster = None
+    poster_attr = f'poster="{token}/poster.jpg"' if element == "video" else ""
+    template = (ui / "player.html").read_text(encoding="utf-8")
+    page = (template.replace("{poster}", poster_attr).replace("{token}", token)
+            .replace("{element}", element).replace("{name}", name).encode())
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            nonlocal model, poster
             if self.path == token:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(page)))
                 self.end_headers()
                 self.wfile.write(page)
+            elif self.path in (token + "/style.css", token + "/dm-sans.woff2", token + "/icons.svg"):
+                filename = self.path.rsplit("/", 1)[1]
+                mime = {"style.css": "text/css", "dm-sans.woff2": "font/woff2", "icons.svg": "image/svg+xml"}
+                body = (ui / filename).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", mime[filename])
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == token + "/poster.jpg" and element == "video":
+                if poster is None:
+                    command = [get_ffmpeg_exe(), "-nostdin", "-v", "error", "-i", str(path),
+                               "-map", "0:V:0", "-frames:v", "1", "-vf", "scale='min(960,iw)':-2",
+                               "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"]
+                    try:
+                        poster = subprocess.check_output(command, stderr=subprocess.DEVNULL,
+                                                         timeout=8, creationflags=FFMPEG_FLAGS)
+                    except (subprocess.SubprocessError, OSError):
+                        poster = b""
+                if not poster:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(poster)))
+                self.end_headers()
+                self.wfile.write(poster)
             elif self.path == token + "/play.mp4":
                 self.send_response(200)
                 self.send_header("Content-Type", "video/mp4")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 try:
-                    stream_media(path, model, pad_ms, self.wfile)
+                    with playback_lock:
+                        if model is None:
+                            model = asr.load_model(model_name, device)
+                        stream_media(path, model, pad_ms, self.wfile)
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass  # The player closed or reloaded the tab.
                 except RuntimeError as exc:
@@ -130,8 +165,13 @@ def play(path: Path, model_name, device, pad_ms):
         def log_message(self, *_):
             pass
 
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
-        url = f"http://127.0.0.1:{server.server_port}{token}"
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    return server, f"http://127.0.0.1:{server.server_port}{token}", element
+
+
+def play(path: Path, model_name, device, pad_ms):
+    server, url, _ = media_server(path, model_name, device, pad_ms)
+    with server:
         print(f"Press Play in the browser. Ctrl+C closes the player.\n{url}", flush=True)
         webbrowser.open(url)
         try:

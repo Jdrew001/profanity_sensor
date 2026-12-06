@@ -2,7 +2,11 @@
 
 This project mutes detected profanity in Windows desktop audio or a microphone. The `windows-live` profile listens for spoken English keywords on the CPU every 10 ms and buffers 70 ms of audio. The Whisper profiles transcribe longer windows.
 
-The code lives in the `censor_stream` package, with `main.py` as the command-line entry point.
+Double-click **Start Live Filter.cmd** to open the Windows app. Choose **Desktop audio** or **Microphone**, select your playback device, then start the filter. The signal monitor shows a labeled example until the first session. During a session it shows measured input amplitude, playback delay, and confirmed detections. Stop the filter or close the window to restore the desktop audio route.
+
+![Profanity Sensor desktop app showing the signal monitor, routing controls, and session statistics](docs/live-filter.png)
+
+The command-line entry point is `main.py`. Use `python main.py gui` to open the desktop window from a terminal.
 
 > ⚠️ **Notes**
 > - Real-time ASR on CPU is heavy. Start with the `tiny` or `base` model; a GPU helps a lot.
@@ -23,7 +27,7 @@ py -3.12 -m venv .venv
 
 The Windows profile sends the default Windows playback mix through VB-CABLE and plays the filtered stereo audio on the headset. Apps set to **Default** follow the route. If an app uses a fixed playback device, select **Default** or **CABLE Input** in that app. Leave VB-CABLE's **Listen to this device** setting off to avoid a second copy of the audio.
 
-After setup, double-click `Start Live Filter.cmd` to start listening.
+The desktop app shows the VB-CABLE setup guide if the cable endpoints are missing. Microphone and file playback can be used immediately with a connected playback device.
 
 The filter prefers the Razer Raiju V3 Pro when available. Use `--print-devices` to find the Windows WASAPI ID for a different headset and pass it with `--output-id`. Press Ctrl+C to stop and restore the prior Windows playback defaults. After a forced termination, use Windows Sound settings to restore your headset manually.
 
@@ -33,7 +37,7 @@ Use `--profile windows-fast` for the Whisper filter with a 900 ms buffer and the
 
 ## Prerecorded audio and video
 
-Double-click `Play Filtered Media.cmd` and choose a local movie or audio file. You can also drag a file onto the launcher. Press Play in the browser tab and keep the terminal open. The player analyzes five seconds at a time with up to two seconds of speech context on each side, then sends the filtered stereo audio and video to a player on this PC. It uses `base.en` by default, which downloads on first use. For English recordings, the player also checks recognized word boundaries against the waveform when the pronunciation dictionary covers the transcript. Local playback works independently of VB-CABLE. The streaming player supports linear playback and pause. A saved copy supports seeking in your usual media player.
+Open **Media player** in the desktop app and select **Open file**. You can also double-click `Play Filtered Media.cmd` or drag a file onto that launcher. Press Play in the player. The `media` command uses the browser player when you run it from a terminal. The player analyzes five seconds at a time with up to two seconds of speech context on each side, then sends the filtered stereo audio and video to a player on this PC. It uses `base.en` by default, which downloads on first use. For English recordings, the player also checks recognized word boundaries against the waveform when the pronunciation dictionary covers the transcript. Local playback works independently of VB-CABLE. The streaming player supports linear playback and pause. A saved copy supports seeking in your usual media player.
 
 ```powershell
 .\.venv\Scripts\python.exe main.py media "movie.mp4"
